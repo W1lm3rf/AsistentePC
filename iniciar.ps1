@@ -2,6 +2,8 @@
     $aplicacion = {
     $ErrorActionPreference = 'Stop'
 
+    $version = '1.0.0'
+
     function Invoke-Mantenimiento {
         param([int]$Opcion, [string]$Directorio)
         $ErrorActionPreference = 'Stop'
@@ -38,14 +40,28 @@
             return $p.ExitCode
         }
 
+        function Progreso-Paquetes($mensaje) {
+            Avance "$($conteo.Procesados)/$($conteo.Total) procesados - $mensaje"
+        }
+
+        function Codigo-HP($proceso, $carpeta) {
+            # HPIA puede devolver 0 al proceso y detallar el error en su JSON.
+            $json = Get-ChildItem -LiteralPath $carpeta -Filter '*.json' -File | Select-Object -First 1
+            if ($proceso -eq 0 -and $json) {
+                $datos = Get-Content -LiteralPath $json.FullName -Raw -Encoding UTF8 | ConvertFrom-Json
+                if ($null -ne $datos.HPIA.ExitCode) { return [int]$datos.HPIA.ExitCode }
+            }
+            return $proceso
+        }
+
         function Actualizar-HP {
-            Avance 'paso 1/5 - Comprobando el equipo'
+            Avance 'Comprobando el equipo'
             $fabricante = (Get-CimInstance Win32_ComputerSystem).Manufacturer
             if ($fabricante -notmatch '^(HP\b|Hewlett[- ]Packard)') {
                 Anotar 'HP Image Assistant' 'NO APLICA' "Fabricante del equipo: $fabricante."
                 return
             }
-            Avance 'paso 2/5 - Preparando HP Image Assistant'
+            Avance 'Preparando HP Image Assistant'
             $destino = Join-Path $base 'HPIA-5.3.7'
             $hp = Join-Path $destino 'HPImageAssistant.exe'
             if (!(Test-Path -LiteralPath $hp)) {
@@ -58,30 +74,66 @@
                 }
                 Move-Item -LiteralPath $extraido -Destination $destino
             }
-            Avance 'paso 3/5 - Preparando el informe'
+            Avance 'Buscando controladores aplicables'
             $informes = Join-Path $Directorio 'InformesHP'
             $null = New-Item -ItemType Directory -Path $informes
-            Avance 'paso 4/5 - Analizando e instalando controladores'
-            $codigo = Ejecutar $hp ('/Operation:Analyze /Category:Drivers /Selection:All /Action:Install /Silent /IgnoreGenericOsError /ReportFolder:"{0}"' -f $informes)
-            switch ($codigo) {
-                0    { Anotar 'HP Image Assistant' 'OK' 'Analisis e instalacion finalizados.' }
-                256  { Anotar 'HP Image Assistant' 'OK' 'Controladores al dia segun HP.' }
-                3010 { $estado.Reinicio = $true; Anotar 'HP Image Assistant' 'OK' 'Controladores instalados. Reinicio requerido.' }
-                3011 { Anotar 'HP Image Assistant' 'PENDIENTE' "Hay paquetes de instalacion manual. Consulte $informes." }
-                4096 { Anotar 'HP Image Assistant' 'NO APLICA' 'HP no admite esta plataforma.' }
-                default { throw "HP devolvio el codigo $codigo. Consulte $informes." }
+            $opciones = '/Operation:Analyze /Category:Drivers /Selection:All /Silent /IgnoreGenericOsError'
+            $codigo = Ejecutar $hp ("$opciones /Action:List " + ('/ReportFolder:"{0}"' -f $informes))
+            $codigo = Codigo-HP $codigo $informes
+            if ($codigo -eq 4096) { Anotar $tarea 'NO APLICA' 'Plataforma no admitida por HP.'; return }
+            if ($codigo -eq 256) { $conteo.Total = 0; return }
+            if ($codigo -ne 0) { throw "Analisis HP: codigo $codigo. Consulte $informes." }
+            $paquetes = [ordered]@{}
+            $reporteValido = $false
+            foreach ($archivo in Get-ChildItem -LiteralPath $informes -Filter '*.xml' -File) {
+                [xml]$xml = Get-Content -LiteralPath $archivo.FullName -Raw
+                if (!$xml.SelectSingleNode('/*[local-name()="HPIA"]')) { continue }
+                if ($null -eq $xml.HPIA.Recommendations) { continue }
+                $reporteValido = $true
+                foreach ($rec in $xml.HPIA.Recommendations.Drivers.Recommendation) {
+                    $soluciones = @($rec.Solution.Softpaq | Where-Object { $_ })
+                    if (!$soluciones.Count) { throw 'HP emitio una recomendacion sin paquete identificable.' }
+                    foreach ($sp in $soluciones) {
+                        if ([string]$sp.Id -notmatch '^(?:sp)?(\d+)$') { throw 'Identificador de SoftPaq no reconocido.' }
+                        $paquetes[$Matches[1]] = $true
+                    }
+                }
+            }
+            if (!$reporteValido) { throw "HP no genero un inventario de recomendaciones legible. Consulte $informes." }
+            $conteo.Total = $paquetes.Count
+            foreach ($id in $paquetes.Keys) {
+                Progreso-Paquetes "Procesando sp$id"
+                $carpeta = Join-Path $informes "sp$id"
+                $null = New-Item -ItemType Directory -Path $carpeta
+                $lista = Join-Path $carpeta 'paquete.txt'
+                Set-Content -LiteralPath $lista -Value $id -Encoding ASCII
+                try {
+                    $argsHP = '/SPList:"{0}" /ReportFolder:"{1}"' -f $lista,$carpeta
+                    $codigo = Ejecutar $hp "$opciones /Action:Install $argsHP"
+                    $codigo = Codigo-HP $codigo $carpeta
+                    switch ($codigo) {
+                        0    { Anotar $tarea 'OK' "sp$id procesado." }
+                        3010 { $estado.Reinicio = $true; Anotar $tarea 'OK' "sp$id requiere reinicio." }
+                        3011 { Anotar $tarea 'PENDIENTE' "sp$id requiere instalacion manual." }
+                        256  { Anotar $tarea 'OK' "sp$id ya no requiere actualizacion." }
+                        default { throw "Codigo HP $codigo. Consulte $carpeta." }
+                    }
+                } catch { Anotar $tarea 'ERROR' "sp$id - $($_.Exception.Message)" }
+                $conteo.Procesados++
+                Progreso-Paquetes "sp$id revisado"
             }
         }
 
         function Actualizar-Windows {
-            Avance 'paso 1/4 - Conectando con Windows Update'
+            Avance 'Conectando con Windows Update'
             $sesion = New-Object -ComObject Microsoft.Update.Session
             $sesion.ClientApplicationID = 'AsistentePC'
-            Avance 'paso 2/4 - Buscando actualizaciones'
+            Avance 'Buscando actualizaciones'
             $busqueda = $sesion.CreateUpdateSearcher().Search("IsInstalled=0 and IsHidden=0 and IsAssigned=1")
             if ($busqueda.ResultCode -ne 2) {
                 Anotar 'Windows Update' 'ERROR' "Busqueda incompleta (resultado $($busqueda.ResultCode)). Vuelva a ejecutar el menu."
             }
+            if ($busqueda.ResultCode -eq 2 -or $busqueda.Updates.Count) { $conteo.Total = $busqueda.Updates.Count }
             if ($busqueda.Updates.Count -eq 0) {
                 if ($busqueda.ResultCode -eq 2) { Anotar 'Windows Update' 'OK' 'Sin actualizaciones asignadas pendientes.' }
                 return
@@ -97,6 +149,8 @@
                     }
                     if ($u.InstallationBehavior.CanRequestUserInput) {
                         Anotar 'Windows Update' 'PENDIENTE' "Complete desde Configuracion > Windows Update: $($u.Title)."
+                        $conteo.Procesados++
+                        Progreso-Paquetes $u.Title
                         continue
                     }
                     if (!$u.EulaAccepted) { $u.AcceptEula() }
@@ -105,20 +159,22 @@
                     if (!$u.IsDownloaded) {
                         $descarga = $sesion.CreateUpdateDownloader()
                         $descarga.Updates = $lista
-                        Avance "paso 3/4 - Descargando $($i+1)/$($busqueda.Updates.Count): $($u.Title)"
+                        Progreso-Paquetes "Descargando: $($u.Title)"
                         $detalle = $descarga.Download().GetUpdateResult(0)
                         if ($detalle.ResultCode -ne 2) { throw ('Descarga: 0x{0:X8}' -f $detalle.HResult) }
                     }
                     $instalador.ForceQuiet = $true
                     $instalador.AllowSourcePrompts = $false
                     $instalador.Updates = $lista
-                    Avance "paso 3/4 - Instalando $($i+1)/$($busqueda.Updates.Count): $($u.Title)"
+                    Progreso-Paquetes "Instalando: $($u.Title)"
                     $resultado = $instalador.Install()
                     $detalle = $resultado.GetUpdateResult(0)
                     if ($resultado.RebootRequired -or $detalle.RebootRequired) { $estado.Reinicio = $true }
                     if ($detalle.ResultCode -ne 2) { throw ('Instalacion: 0x{0:X8}' -f $detalle.HResult) }
                     Anotar 'Windows Update' 'OK' $u.Title
                 } catch { Anotar 'Windows Update' 'ERROR' "$($u.Title) - $($_.Exception.Message)" }
+                $conteo.Procesados++
+                Progreso-Paquetes $u.Title
             }
         }
 
@@ -169,16 +225,17 @@
                 $tareas['WHO AnthroPlus'] = { Instalar-Anthro 'WHO AnthroPlus' 'https://cdn.who.int/media/docs/default-source/child-growth/growth-reference-5-19-years/who_anthroplus_setup.zip' 'CA716CBD3F427C1AB8405AD58135B5D4EDF791325D9AE8CDC24CB8ACCE2F1785' 'WHO_AnthroPlus_setup.exe' }
             }
             foreach ($tarea in $tareas.Keys) {
+                $conteo = @{Total=$null; Procesados=0}
                 $inicio = $lineas.Count
                 try { & $tareas[$tarea] }
                 catch { Anotar $tarea 'ERROR' $_.Exception.Message }
                 $resultados = $lineas.GetRange($inicio, $lineas.Count - $inicio)
-                if ($resultados -match '^\[ERROR\]') { Avance 'Finalizado con errores' }
-                elseif ($resultados -match '^\[PENDIENTE\]') { Avance 'Requiere atencion' }
-                elseif ($resultados -match '^\[NO APLICA\]') { Avance 'No aplica' }
-                elseif ($tarea -eq 'HP Image Assistant') { Avance '5/5 completado' }
-                elseif ($tarea -eq 'Windows Update') { Avance '4/4 completado' }
-                else { Avance 'Completado' }
+                $fin = if ($resultados -match '^\[ERROR\]') { 'Finalizado con errores' }
+                elseif ($resultados -match '^\[PENDIENTE\]') { 'Requiere atencion' }
+                elseif ($resultados -match '^\[NO APLICA\]') { 'No aplica' }
+                elseif ($conteo.Total -eq 0) { 'Sin actualizaciones pendientes' }
+                else { 'Completado' }
+                if ($conteo.Total -gt 0) { Progreso-Paquetes $fin } else { Avance $fin }
             }
             try { if ((New-Object -ComObject Microsoft.Update.SystemInfo).RebootRequired) { $estado.Reinicio = $true } }
             catch { Anotar 'Reinicio' 'PENDIENTE' 'Compruebe en Windows Update si hay un reinicio pendiente.' }
@@ -213,7 +270,7 @@
         )
         Set-Content -LiteralPath $trabajo -Value $contenido -Encoding UTF8
         $registro = Join-Path $directorio 'resultado.txt'
-        Set-Content -LiteralPath $registro -Value "Opcion $opcion. Inicio: $(Get-Date -Format s)" -Encoding UTF8
+        Set-Content -LiteralPath $registro -Value "AsistentePC v$version. Opcion $opcion. Inicio: $(Get-Date -Format s)" -Encoding UTF8
         $motor = Join-Path $env:windir 'System32\WindowsPowerShell\v1.0\powershell.exe'
         $p = Start-Process $motor -ArgumentList ('-NoProfile -NonInteractive -ExecutionPolicy RemoteSigned -File "{0}" {1}' -f $trabajo,$opcion) -PassThru -WindowStyle Hidden -RedirectStandardError (Join-Path $directorio 'motor-error.txt')
         return @{Proceso=$p; Registro=$registro}
@@ -270,6 +327,7 @@
 </Window>
 '@
     $ventana = [Windows.Markup.XamlReader]::Load([Xml.XmlNodeReader]::new($vista))
+    $ventana.Title = "AsistentePC v$version"
     $ui = @{}
     foreach ($nombre in 'Titulo','Descripcion','Planes','Basico','Completo','Tareas','Tiempo','Nota','Informe') {
         $ui[$nombre] = $ventana.FindName($nombre)
@@ -311,9 +369,10 @@
             $detalle = $Matches[2]
             $fila.Detalle.Text = $detalle
             $fila.Barra.IsIndeterminate = $false
-            if ($detalle -match '^(paso )?(\d+)/(\d+)') {
-                $fila.Barra.Value = 100 * [int]$Matches[2] / [int]$Matches[3]
-            } elseif ($detalle -eq 'Completado') { $fila.Barra.Value = 100 }
+            if ($detalle -match '^(\d+)/(\d+) procesados') {
+                $fila.Barra.Value = 100 * [int]$Matches[1] / [int]$Matches[2]
+                if ($fila.Aviso -and $detalle -match 'Finalizado con errores|Requiere atencion') { $fila.Detalle.Text = "$detalle - $($fila.Aviso)" }
+            } elseif ($detalle -in 'Completado','Sin actualizaciones pendientes') { $fila.Barra.Value = 100 }
             elseif ($fila.Aviso) { $fila.Detalle.Text = "$detalle - $($fila.Aviso)" }
             else { $fila.Barra.IsIndeterminate = $true }
         } elseif ($linea -match '^(Proceso completado|Finalizado con errores|Finalizado con pasos pendientes)\.') {
