@@ -11,6 +11,10 @@
         $lineas = [Collections.Generic.List[string]]::new()
         $registro = Join-Path $Directorio 'resultado.txt'
 
+        function Avance($mensaje) {
+            Add-Content -LiteralPath $registro -Value "$tarea -> $mensaje" -Encoding UTF8
+        }
+
         function Anotar($tarea, $nivel, $mensaje) {
             if ($nivel -eq 'ERROR') { $estado.Fallos++ }
             if ($nivel -eq 'PENDIENTE') { $estado.Pendientes++ }
@@ -34,11 +38,13 @@
         }
 
         function Actualizar-HP {
+            Avance 'paso 1/5 - Comprobando el equipo'
             $fabricante = (Get-CimInstance Win32_ComputerSystem).Manufacturer
             if ($fabricante -notmatch '^(HP\b|Hewlett[- ]Packard)') {
                 Anotar 'HP Image Assistant' 'NO APLICA' "Fabricante del equipo: $fabricante."
                 return
             }
+            Avance 'paso 2/5 - Preparando HP Image Assistant'
             $destino = Join-Path $base 'HPIA-5.3.7'
             $hp = Join-Path $destino 'HPImageAssistant.exe'
             if (!(Test-Path -LiteralPath $hp)) {
@@ -51,8 +57,10 @@
                 }
                 Move-Item -LiteralPath $extraido -Destination $destino
             }
+            Avance 'paso 3/5 - Preparando el informe'
             $informes = Join-Path $Directorio 'InformesHP'
             $null = New-Item -ItemType Directory -Path $informes
+            Avance 'paso 4/5 - Analizando e instalando controladores'
             $codigo = Ejecutar $hp ('/Operation:Analyze /Category:Drivers /Selection:All /Action:Install /Silent /IgnoreGenericOsError /ReportFolder:"{0}"' -f $informes)
             switch ($codigo) {
                 0    { Anotar 'HP Image Assistant' 'OK' 'Analisis e instalacion finalizados.' }
@@ -65,8 +73,10 @@
         }
 
         function Actualizar-Windows {
+            Avance 'paso 1/4 - Conectando con Windows Update'
             $sesion = New-Object -ComObject Microsoft.Update.Session
             $sesion.ClientApplicationID = 'AsistentePC'
+            Avance 'paso 2/4 - Buscando actualizaciones'
             $busqueda = $sesion.CreateUpdateSearcher().Search("IsInstalled=0 and IsHidden=0 and IsAssigned=1")
             if ($busqueda.ResultCode -ne 2) {
                 Anotar 'Windows Update' 'ERROR' "Busqueda incompleta (resultado $($busqueda.ResultCode)). Vuelva a ejecutar el menu."
@@ -94,12 +104,14 @@
                     if (!$u.IsDownloaded) {
                         $descarga = $sesion.CreateUpdateDownloader()
                         $descarga.Updates = $lista
+                        Avance "paso 3/4 - Descargando $($i+1)/$($busqueda.Updates.Count): $($u.Title)"
                         $detalle = $descarga.Download().GetUpdateResult(0)
                         if ($detalle.ResultCode -ne 2) { throw ('Descarga: 0x{0:X8}' -f $detalle.HResult) }
                     }
                     $instalador.ForceQuiet = $true
                     $instalador.AllowSourcePrompts = $false
                     $instalador.Updates = $lista
+                    Avance "paso 3/4 - Instalando $($i+1)/$($busqueda.Updates.Count): $($u.Title)"
                     $resultado = $instalador.Install()
                     $detalle = $resultado.GetUpdateResult(0)
                     if ($resultado.RebootRequired -or $detalle.RebootRequired) { $estado.Reinicio = $true }
@@ -118,6 +130,7 @@
         }
 
         function Instalar-Anthro($nombre, $url, $hash, $archivo) {
+            Avance 'Comprobando instalacion y requisitos'
             if (Tiene-Anthro $nombre) { Anotar $nombre 'OK' 'Ya figura instalado.'; return }
             if ($requisito.Mensaje) { Anotar $nombre 'PENDIENTE' $requisito.Mensaje; return }
             if (!(Test-Path -LiteralPath "$env:windir\Microsoft.NET\Framework\v2.0.50727\mscorwks.dll")) {
@@ -132,9 +145,11 @@
                     return
                 }
             }
+            Avance 'Descargando y verificando el instalador'
             $zip = Descargar $url "$archivo.zip" $hash
             $carpeta = Join-Path $Directorio $nombre
             Expand-Archive -LiteralPath $zip -DestinationPath $carpeta
+            Avance 'Instalando'
             $codigo = Ejecutar (Join-Path $carpeta $archivo) ('/SP- /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /RESTARTEXITCODE=3010 /LOG="{0}"' -f (Join-Path $Directorio "$nombre.log"))
             if ($codigo -eq 3010) { $estado.Reinicio = $true }
             if ($codigo -notin 0,3010) { throw "El instalador devolvio $codigo. Consulte $nombre.log." }
@@ -153,9 +168,16 @@
                 $tareas['WHO AnthroPlus'] = { Instalar-Anthro 'WHO AnthroPlus' 'https://cdn.who.int/media/docs/default-source/child-growth/growth-reference-5-19-years/who_anthroplus_setup.zip' 'CA716CBD3F427C1AB8405AD58135B5D4EDF791325D9AE8CDC24CB8ACCE2F1785' 'WHO_AnthroPlus_setup.exe' }
             }
             foreach ($tarea in $tareas.Keys) {
-                Add-Content -LiteralPath $registro -Value "Iniciando $tarea..." -Encoding UTF8
+                $inicio = $lineas.Count
                 try { & $tareas[$tarea] }
                 catch { Anotar $tarea 'ERROR' $_.Exception.Message }
+                $resultados = $lineas.GetRange($inicio, $lineas.Count - $inicio)
+                if ($resultados -match '^\[ERROR\]') { Avance 'Finalizado con errores' }
+                elseif ($resultados -match '^\[PENDIENTE\]') { Avance 'Requiere atencion' }
+                elseif ($resultados -match '^\[NO APLICA\]') { Avance 'No aplica' }
+                elseif ($tarea -eq 'HP Image Assistant') { Avance '5/5 completado' }
+                elseif ($tarea -eq 'Windows Update') { Avance '4/4 completado' }
+                else { Avance 'Completado' }
             }
             try { if ((New-Object -ComObject Microsoft.Update.SystemInfo).RebootRequired) { $estado.Reinicio = $true } }
             catch { Anotar 'Reinicio' 'PENDIENTE' 'Compruebe en Windows Update si hay un reinicio pendiente.' }
@@ -163,7 +185,7 @@
         finally { if ($bloqueo) { $bloqueo.Dispose() } }
 
         $titulo = if ($estado.Fallos) { 'Finalizado con errores' } elseif ($estado.Pendientes) { 'Finalizado con pasos pendientes' } else { 'Proceso completado' }
-        $reinicio = if ($estado.Reinicio) { 'Reinicio requerido. Guarde su trabajo, reinicie y repita el menu para comprobar lo pendiente.' } else { 'Sin solicitud de reinicio detectada.' }
+        $reinicio = if ($estado.Reinicio) { 'Nota: reinicie el equipo para aplicar las actualizaciones. Guarde su trabajo, reinicie y repita el menu para comprobar lo pendiente.' } else { 'Sin solicitud de reinicio detectada.' }
         $avisos = @($lineas | Where-Object { $_ -match '^\[(ERROR|PENDIENTE|NO APLICA)\]' } | Select-Object -First 3)
         $texto = (@("$titulo. Errores: $($estado.Fallos). Pasos pendientes: $($estado.Pendientes).", $reinicio) + $avisos + @("Informe: $registro")) -join [Environment]::NewLine
         Add-Content -LiteralPath $registro -Value $texto -Encoding UTF8
@@ -200,4 +222,23 @@
     if ($p.WaitForExit(1200) -and $p.ExitCode -ne 0) { throw "Windows no pudo ejecutar el proceso. Consulte $directorio\motor-error.txt." }
     Write-Host "Tareas en segundo plano (PID $($p.Id)). Puede cerrar esta consola."
     Write-Host "El aviso final aparecera en el escritorio. Informe: $registro"
+
+    $mostradas = 0
+    $reloj = [Diagnostics.Stopwatch]::StartNew()
+    $etapa = 'Iniciando'
+    do {
+        $terminado = $p.HasExited
+        $actual = @(Get-Content -LiteralPath $registro -Encoding UTF8)
+        while ($mostradas -lt $actual.Count) {
+            $mensaje = $actual[$mostradas++]
+            Write-Host $mensaje
+            if ($mensaje -like '* -> *') { $etapa = $mensaje }
+        }
+        # El informe final se escribe antes de abrir el aviso de escritorio.
+        if ($actual -like 'Informe: *') { break }
+        if ($terminado) { Write-Warning "El proceso termino sin resumen. Consulte $directorio\motor-error.txt."; break }
+        Write-Progress -Activity 'AsistentePC' -Status ("{0} | Tiempo total {1:hh\:mm\:ss}" -f $etapa, $reloj.Elapsed)
+        Start-Sleep -Milliseconds 700
+    } while ($true)
+    Write-Progress -Activity 'AsistentePC' -Completed
 }
