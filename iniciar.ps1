@@ -1,4 +1,5 @@
 & {
+    $aplicacion = {
     $ErrorActionPreference = 'Stop'
 
     function Invoke-Mantenimiento {
@@ -192,53 +193,197 @@
         $null = (New-Object -ComObject WScript.Shell).Popup($texto, 0, 'AsistentePC', $(if ($estado.Fallos -or $estado.Pendientes) { 48 } else { 64 }))
     }
 
-    Write-Host '1 - HP Image Assistant + Windows Update'
-    Write-Host '2 - HP Image Assistant + Windows Update + WHO Anthro + WHO AnthroPlus'
-    Write-Host '0 - Salir'
-    do { $opcion = Read-Host 'Seleccione 1, 2 o 0' } until ($opcion -in '0','1','2')
-    if ($opcion -eq '0') { return }
-    $identidad = [Security.Principal.WindowsIdentity]::GetCurrent()
-    if (!([Security.Principal.WindowsPrincipal]::new($identidad)).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
-        Write-Warning 'Abra PowerShell como administrador y vuelva a ejecutar el comando.'
-        return
-    }
-    if (![Environment]::Is64BitProcess) { throw 'Abra PowerShell de 64 bits y vuelva a ejecutar el comando.' }
-    $base = Join-Path $env:ProgramFiles 'AsistentePC'
-    $directorio = Join-Path $base ('Informes\{0}-{1}' -f (Get-Date -Format 'yyyyMMdd-HHmmss'), [guid]::NewGuid().ToString('N').Substring(0,8))
-    $null = New-Item -ItemType Directory -Path $directorio -Force
-    $trabajo = Join-Path $directorio 'trabajo.ps1'
-    $contenido = @(
-        'param([int]$Opcion)'
-        'function Invoke-Mantenimiento {'
-        (Get-Item Function:\Invoke-Mantenimiento).Definition
-        '}'
-        'Invoke-Mantenimiento $Opcion $PSScriptRoot'
-    )
-    Set-Content -LiteralPath $trabajo -Value $contenido -Encoding UTF8
-    $registro = Join-Path $directorio 'resultado.txt'
-    Set-Content -LiteralPath $registro -Value "Opcion $opcion. Inicio: $(Get-Date -Format s)" -Encoding UTF8
-    $motor = Join-Path $env:windir 'System32\WindowsPowerShell\v1.0\powershell.exe'
-    $p = Start-Process $motor -ArgumentList ('-NoProfile -NonInteractive -ExecutionPolicy RemoteSigned -File "{0}" {1}' -f $trabajo,$opcion) -PassThru -WindowStyle Hidden -RedirectStandardError (Join-Path $directorio 'motor-error.txt')
-    if ($p.WaitForExit(1200) -and $p.ExitCode -ne 0) { throw "Windows no pudo ejecutar el proceso. Consulte $directorio\motor-error.txt." }
-    Write-Host "Tareas en segundo plano (PID $($p.Id)). Puede cerrar esta consola."
-    Write-Host "El aviso final aparecera en el escritorio. Informe: $registro"
-
-    $mostradas = 0
-    $reloj = [Diagnostics.Stopwatch]::StartNew()
-    $etapa = 'Iniciando'
-    do {
-        $terminado = $p.HasExited
-        $actual = @(Get-Content -LiteralPath $registro -Encoding UTF8)
-        while ($mostradas -lt $actual.Count) {
-            $mensaje = $actual[$mostradas++]
-            Write-Host $mensaje
-            if ($mensaje -like '* -> *') { $etapa = $mensaje }
+    Add-Type -AssemblyName PresentationFramework
+    function Iniciar-Trabajo([int]$opcion) {
+        $identidad = [Security.Principal.WindowsIdentity]::GetCurrent()
+        if (!([Security.Principal.WindowsPrincipal]::new($identidad)).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
+            throw 'Abre PowerShell como administrador y vuelve a ejecutar el comando.'
         }
-        # El informe final se escribe antes de abrir el aviso de escritorio.
-        if ($actual -like 'Informe: *') { break }
-        if ($terminado) { Write-Warning "El proceso termino sin resumen. Consulte $directorio\motor-error.txt."; break }
-        Write-Progress -Activity 'AsistentePC' -Status ("{0} | Tiempo total {1:hh\:mm\:ss}" -f $etapa, $reloj.Elapsed)
-        Start-Sleep -Milliseconds 700
-    } while ($true)
-    Write-Progress -Activity 'AsistentePC' -Completed
+        if (![Environment]::Is64BitProcess) { throw 'Abre PowerShell de 64 bits y vuelve a ejecutar el comando.' }
+        $base = Join-Path $env:ProgramFiles 'AsistentePC'
+        $directorio = Join-Path $base ('Informes\{0}-{1}' -f (Get-Date -Format 'yyyyMMdd-HHmmss'), [guid]::NewGuid().ToString('N').Substring(0,8))
+        $null = New-Item -ItemType Directory -Path $directorio -Force
+        $trabajo = Join-Path $directorio 'trabajo.ps1'
+        $contenido = @(
+            'param([int]$Opcion)'
+            'function Invoke-Mantenimiento {'
+            (Get-Item Function:\Invoke-Mantenimiento).Definition
+            '}'
+            'Invoke-Mantenimiento $Opcion $PSScriptRoot'
+        )
+        Set-Content -LiteralPath $trabajo -Value $contenido -Encoding UTF8
+        $registro = Join-Path $directorio 'resultado.txt'
+        Set-Content -LiteralPath $registro -Value "Opcion $opcion. Inicio: $(Get-Date -Format s)" -Encoding UTF8
+        $motor = Join-Path $env:windir 'System32\WindowsPowerShell\v1.0\powershell.exe'
+        $p = Start-Process $motor -ArgumentList ('-NoProfile -NonInteractive -ExecutionPolicy RemoteSigned -File "{0}" {1}' -f $trabajo,$opcion) -PassThru -WindowStyle Hidden -RedirectStandardError (Join-Path $directorio 'motor-error.txt')
+        return @{Proceso=$p; Registro=$registro}
+    }
+
+    [xml]$vista = @'
+<Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+ Title="AsistentePC" Width="700" Height="414" MinWidth="420" MinHeight="350" WindowStartupLocation="CenterScreen"
+ Background="#F4F7FA" FontFamily="Segoe UI" Foreground="#172D41" UseLayoutRounding="True">
+ <Window.Resources>
+  <Style TargetType="Button">
+   <Setter Property="Cursor" Value="Hand"/><Setter Property="Background" Value="White"/>
+   <Setter Property="Foreground" Value="#172D41"/><Setter Property="Padding" Value="18,12"/>
+   <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
+   <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="Button">
+    <Border Name="Box" Background="{TemplateBinding Background}" Padding="{TemplateBinding Padding}" BorderBrush="#CFDCE3" BorderThickness="2" CornerRadius="9">
+     <ContentPresenter VerticalAlignment="Center" HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}" RecognizesAccessKey="True"/>
+    </Border>
+    <ControlTemplate.Triggers>
+     <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Box" Property="BorderBrush" Value="#078879"/></Trigger>
+     <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="Box" Property="BorderBrush" Value="#007C73"/></Trigger>
+     <Trigger Property="IsPressed" Value="True"><Setter TargetName="Box" Property="Opacity" Value="0.78"/></Trigger>
+    </ControlTemplate.Triggers>
+   </ControlTemplate></Setter.Value></Setter>
+  </Style>
+ </Window.Resources>
+ <DockPanel>
+  <Border DockPanel.Dock="Top" Padding="26,17" Background="#143546">
+   <DockPanel><TextBlock DockPanel.Dock="Right" Name="Tiempo" Foreground="#B9E9DF" VerticalAlignment="Center"/>
+    <StackPanel Orientation="Horizontal"><TextBlock FontSize="21" Foreground="#53D2B8" FontWeight="Bold" Text="&gt;_  "/>
+     <TextBlock FontSize="21" Foreground="White" FontWeight="SemiBold" Text="AsistentePC"/></StackPanel>
+   </DockPanel>
+  </Border>
+  <ScrollViewer VerticalScrollBarVisibility="Auto">
+   <StackPanel Margin="26,20,26,18">
+    <TextBlock Name="Titulo" FontSize="27" FontWeight="SemiBold" TextWrapping="Wrap" Text="Mantenimiento del equipo"/>
+    <TextBlock Name="Descripcion" Margin="0,4,0,15" Foreground="#425C6D" FontSize="14" TextWrapping="Wrap" Text="Elige una opción para comenzar."/>
+    <StackPanel Name="Planes">
+     <Button Name="Basico" AutomationProperties.Name="Actualizar equipo" Margin="0,0,0,10"><StackPanel>
+      <TextBlock FontSize="18" FontWeight="SemiBold" Text="Actualizar equipo"/>
+      <TextBlock Margin="0,4,0,0" TextWrapping="Wrap" Text="Controladores HP y Windows Update"/>
+     </StackPanel></Button>
+     <Button Name="Completo" Background="#E5F5F0" AutomationProperties.Name="Actualizar e instalar aplicaciones OMS"><StackPanel>
+      <TextBlock FontSize="18" FontWeight="SemiBold" TextWrapping="Wrap" Text="Actualizar e instalar aplicaciones OMS"/>
+      <TextBlock Margin="0,4,0,0" TextWrapping="Wrap" Text="Controladores HP, Windows Update, WHO Anthro y WHO AnthroPlus"/>
+     </StackPanel></Button>
+    </StackPanel>
+    <StackPanel Name="Tareas"/>
+    <TextBlock Name="Nota" Margin="0,12,0,8" FontSize="14" FontWeight="SemiBold" TextWrapping="Wrap"/>
+    <Button Name="Informe" Visibility="Collapsed" HorizontalAlignment="Left" Content="Abrir informe"/>
+   </StackPanel>
+  </ScrollViewer>
+ </DockPanel>
+</Window>
+'@
+    $ventana = [Windows.Markup.XamlReader]::Load([Xml.XmlNodeReader]::new($vista))
+    $ui = @{}
+    foreach ($nombre in 'Titulo','Descripcion','Planes','Basico','Completo','Tareas','Tiempo','Nota','Informe') {
+        $ui[$nombre] = $ventana.FindName($nombre)
+    }
+    $filas = @{}
+    $sesionUI = @{Trabajo=$null; Leidas=0; Reloj=$null; Resumen=''; Final=$false}
+    $timer = [Windows.Threading.DispatcherTimer]::new()
+    $timer.Interval = [TimeSpan]::FromMilliseconds(650)
+
+    function Agregar-Fila($nombre) {
+        $panel = [Windows.Controls.StackPanel]::new()
+        $panel.Margin = '0,6,0,7'
+        $etiqueta = [Windows.Controls.TextBlock]::new()
+        $etiqueta.Text = $nombre
+        $etiqueta.FontWeight = 'SemiBold'
+        $etiqueta.FontSize = 15
+        $detalle = [Windows.Controls.TextBlock]::new()
+        $detalle.TextWrapping = 'Wrap'
+        $detalle.Text = 'En espera'
+        $detalle.Foreground = '#455D70'
+        $barra = [Windows.Controls.ProgressBar]::new()
+        $barra.Height = 4
+        $barra.Margin = '0,5,0,0'
+        $barra.Foreground = '#087F70'
+        $barra.Background = '#D8E3E8'
+        foreach ($control in $etiqueta,$detalle,$barra) { $null = $panel.Children.Add($control) }
+        $null = $ui.Tareas.Children.Add($panel)
+        $filas[$nombre] = @{Detalle=$detalle; Barra=$barra; Aviso=''}
+    }
+
+    function Mostrar-Linea($linea) {
+        if ($linea -match '^\[(ERROR|PENDIENTE|NO APLICA)\] (.+?) - (.+)$' -and $filas.ContainsKey($Matches[2])) {
+            $fila = $filas[$Matches[2]]
+            $fila.Aviso = $Matches[3]
+            $fila.Detalle.Text = "$($Matches[1]): $($fila.Aviso)"
+            $fila.Detalle.Foreground = '#98440E'
+        } elseif ($linea -match '^(.+?) -> (.+)$' -and $filas.ContainsKey($Matches[1])) {
+            $fila = $filas[$Matches[1]]
+            $detalle = $Matches[2]
+            $fila.Detalle.Text = $detalle
+            $fila.Barra.IsIndeterminate = $false
+            if ($detalle -match '^(paso )?(\d+)/(\d+)') {
+                $fila.Barra.Value = 100 * [int]$Matches[2] / [int]$Matches[3]
+            } elseif ($detalle -eq 'Completado') { $fila.Barra.Value = 100 }
+            elseif ($fila.Aviso) { $fila.Detalle.Text = "$detalle - $($fila.Aviso)" }
+            else { $fila.Barra.IsIndeterminate = $true }
+        } elseif ($linea -match '^(Proceso completado|Finalizado con errores|Finalizado con pasos pendientes)\.') {
+            $sesionUI.Resumen = $linea
+        } elseif ($linea -match '^(Nota:|Sin solicitud de reinicio)') {
+            $ui.Nota.Text = $linea
+        } elseif ($linea -like 'Informe: *') { $sesionUI.Final = $true }
+    }
+
+    function Actualizar-Vista {
+        $trabajo = $sesionUI.Trabajo
+        $ui.Tiempo.Text = $sesionUI.Reloj.Elapsed.ToString('hh\:mm\:ss')
+        $salio = $trabajo.Proceso.HasExited
+        try { $lineas = @(Get-Content -LiteralPath $trabajo.Registro -Encoding UTF8 -ErrorAction Stop) }
+        catch [IO.IOException] { if (!$salio) { return }; $lineas = @() }
+        while ($sesionUI.Leidas -lt $lineas.Count) {
+            Mostrar-Linea $lineas[$sesionUI.Leidas]
+            $sesionUI.Leidas++
+        }
+        if ($sesionUI.Final -or $salio) {
+            $timer.Stop()
+            $ui.Titulo.Text = 'Resultado del mantenimiento'
+            $ui.Descripcion.Text = if ($sesionUI.Final) { $sesionUI.Resumen } else { 'El proceso se interrumpió. Consulta el informe y motor-error.txt.' }
+            foreach ($fila in $filas.Values) {
+                $fila.Barra.IsIndeterminate = $false
+                if ($fila.Detalle.Text -eq 'En espera') { $fila.Detalle.Text = 'Sin ejecutar' }
+            }
+        }
+    }
+
+    function Comenzar($opcion) {
+        if ($sesionUI.Trabajo) { return }
+        try { $sesionUI.Trabajo = Iniciar-Trabajo $opcion }
+        catch { $ui.Nota.Text = $_.Exception.Message; return }
+        $ventana.Height = [Math]::Min($(if ($opcion -eq 2) { 610 } else { 485 }), [Windows.SystemParameters]::WorkArea.Height)
+        $ui.Planes.Visibility = 'Collapsed'
+        $ui.Nota.Text = ''
+        $ui.Titulo.Text = 'Mantenimiento en curso'
+        $ui.Descripcion.Text = 'Puedes cerrar esta ventana. Las tareas continuarán en segundo plano.'
+        $nombres = @('HP Image Assistant','Windows Update')
+        if ($opcion -eq 2) { $nombres += 'WHO Anthro','WHO AnthroPlus' }
+        foreach ($nombre in $nombres) { Agregar-Fila $nombre }
+        $ui.Informe.Visibility = 'Visible'
+        $sesionUI.Reloj = [Diagnostics.Stopwatch]::StartNew()
+        $timer.Start()
+    }
+
+    $timer.Add_Tick({ Actualizar-Vista })
+    $ui.Basico.Add_Click({ Comenzar 1 })
+    $ui.Completo.Add_Click({ Comenzar 2 })
+    $ui.Informe.Add_Click({ Start-Process notepad.exe -ArgumentList ('"{0}"' -f $sesionUI.Trabajo.Registro) })
+    $ventana.Add_Closed({ $timer.Stop() })
+    $null = $ventana.ShowDialog()
+    }
+
+    if ([Threading.Thread]::CurrentThread.GetApartmentState() -eq 'STA') {
+        & $aplicacion
+    } else {
+        $espacio = [runspacefactory]::CreateRunspace()
+        $espacio.ApartmentState = 'STA'
+        $espacio.ThreadOptions = 'ReuseThread'
+        $motorUI = [PowerShell]::Create()
+        try {
+            $espacio.Open()
+            $motorUI.Runspace = $espacio
+            $null = $motorUI.AddScript($aplicacion.ToString()).Invoke()
+            if ($motorUI.HadErrors) { throw $motorUI.Streams.Error[0] }
+        } finally {
+            $motorUI.Dispose()
+            $espacio.Dispose()
+        }
+    }
 }
