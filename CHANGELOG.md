@@ -1,5 +1,13 @@
 # Historial de AsistentePC
 
+## 1.1.0 · 3 de diciembre de 2026
+
+- Selector de doce casillas, inicialmente vacías. «Instalar» ejecuta únicamente las opciones marcadas. HP y Windows Update comparten una casilla, igual que WHO Anthro y AnthroPlus.
+- Office instala Microsoft 365 Apps para empresas en español de 64 bits mediante ODT. Si detecta otra edición Click-to-Run, solicita revisión. Webex, Zoom, Firefox y Java JRE 8 de 32 bits utilizan WinGet.
+- SQL instala SSMS 18 y después SQL Server Express 2019 (motor x64) en la instancia predeterminada `MSSQLSERVER`. Usa autenticación de Windows y concede administración SQL a la cuenta que ejecuta la instalación. Una instancia predeterminada distinta se informa como ocupada. Un error o reinicio pendiente de SSMS aplaza la instalación del motor.
+- PCTriage y SAP usan los instaladores locales verificados por SHA-256. SAP ejecuta GUI y después Secure Login Client. Python 3.15.2 y Power BI Desktop dan prioridad a los paquetes locales y recurren a WinGet cuando faltan.
+- La carpeta inicial es `C:\SWSetup\sp174326\instaladores-desde-MV` en equipos con Windows en C:. Para otra ubicación, usa «Carpeta de instaladores…» o define `ASISTENTEPC_INSTALADORES`. En equipos sin los medios privados, PCTriage y SAP indican qué archivo falta. Los instaladores de terceros no se distribuyen en este repositorio.
+
 ## 1.0.0 · 1 de diciembre de 2026
 
 Primera versión numerada. La ventana y el informe de cada ejecución muestran la versión.
