@@ -1,5 +1,10 @@
 # Historial de AsistentePC
 
+## 1.1.2 · 3 de diciembre de 2026
+
+- WHO Anthro y AnthroPlus pasan directamente a la descarga e instalación en los equipos preparados. Se elimina la comprobación y activación automática de .NET Framework 3.5.
+- La detección de programas ya instalados lee únicamente el nombre desde el registro de Windows.
+
 ## 1.1.1 · 3 de diciembre de 2026
 
 - El resultado se muestra en la ventana principal y se guarda en el informe. Se elimina el aviso emergente de finalización.
