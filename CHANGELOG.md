@@ -1,5 +1,10 @@
 # Historial de AsistentePC
 
+## 1.1.1 · 3 de diciembre de 2026
+
+- El resultado se muestra en la ventana principal y se guarda en el informe. Se elimina el aviso emergente de finalización.
+- Al terminar aparece «Volver al menú» junto a «Abrir informe». La nueva selección empieza con las casillas vacías y conserva la carpeta de instaladores elegida.
+
 ## 1.1.0 · 3 de diciembre de 2026
 
 - Selector de doce casillas, inicialmente vacías. «Instalar» ejecuta únicamente las opciones marcadas. HP y Windows Update comparten una casilla, igual que WHO Anthro y AnthroPlus.
