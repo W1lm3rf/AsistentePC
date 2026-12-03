@@ -2,7 +2,7 @@
     $aplicacion = {
     $ErrorActionPreference = 'Stop'
 
-    $version = '1.1.0'
+    $version = '1.1.1'
     $catalogo = [ordered]@{
         'Controladores HP y Windows Update' = @('HP Image Assistant','Windows Update')
         'WHO Anthro y AnthroPlus' = @('WHO Anthro','WHO AnthroPlus')
@@ -451,7 +451,6 @@
         $avisos = @($lineas | Where-Object { $_ -match '^\[(ERROR|PENDIENTE|NO APLICA)\]' } | Select-Object -First 3)
         $texto = (@("$titulo. Errores: $($estado.Fallos). Pasos pendientes: $($estado.Pendientes).", $reinicio) + $avisos + @("Informe: $registro")) -join [Environment]::NewLine
         Add-Content -LiteralPath $registro -Value $texto -Encoding UTF8
-        $null = (New-Object -ComObject WScript.Shell).Popup($texto, 0, 'AsistentePC', $(if ($estado.Fallos -or $estado.Pendientes) { 48 } else { 64 }))
     }
 
     Add-Type -AssemblyName PresentationFramework
@@ -539,7 +538,10 @@
     </StackPanel>
     <StackPanel Name="Tareas"/>
     <TextBlock Name="Nota" Margin="0,12,0,8" FontSize="14" FontWeight="SemiBold" TextWrapping="Wrap"/>
-    <Button Name="Informe" Visibility="Collapsed" HorizontalAlignment="Left" Content="Abrir informe"/>
+    <WrapPanel>
+     <Button Name="Informe" Visibility="Collapsed" Content="Abrir informe"/>
+     <Button Name="Volver" Margin="8,0,0,0" Visibility="Collapsed" Content="Volver al menú"/>
+    </WrapPanel>
    </StackPanel>
   </ScrollViewer>
  </DockPanel>
@@ -548,9 +550,10 @@
     $ventana = [Windows.Markup.XamlReader]::Load([Xml.XmlNodeReader]::new($vista))
     $ventana.Title = "AsistentePC v$version"
     $ui = @{}
-    foreach ($nombre in 'Titulo','Descripcion','Planes','Opciones','Instalar','Medios','Cantidad','Tareas','Tiempo','Nota','Informe') {
+    foreach ($nombre in 'Titulo','Descripcion','Planes','Opciones','Instalar','Medios','Cantidad','Tareas','Tiempo','Nota','Informe','Volver') {
         $ui[$nombre] = $ventana.FindName($nombre)
     }
+    $menu = @{Titulo=$ui.Titulo.Text; Descripcion=$ui.Descripcion.Text; Altura=$ventana.Height}
     $filas = @{}
     $sesionUI = @{Trabajo=$null; Leidas=0; Reloj=$null; Resumen=''; Final=$false}
     $timer = [Windows.Threading.DispatcherTimer]::new()
@@ -613,6 +616,8 @@
         }
         if ($sesionUI.Final -or $salio) {
             $timer.Stop()
+            $sesionUI.Reloj.Stop()
+            $ui.Volver.Visibility = 'Visible'
             $ui.Titulo.Text = 'Resultado del mantenimiento'
             $ui.Descripcion.Text = if ($sesionUI.Final) { $sesionUI.Resumen } else { 'El proceso se interrumpió. Consulta el informe y motor-error.txt.' }
             foreach ($fila in $filas.Values) {
@@ -628,6 +633,7 @@
         if ($sesionUI.Trabajo) { return }
         try { $sesionUI.Trabajo = Iniciar-Trabajo $nombres }
         catch { $ui.Nota.Text = $_.Exception.Message; return }
+        $menu.Altura = $ventana.Height
         $ventana.Height = [Math]::Min((330 + 62 * $nombres.Count), [Windows.SystemParameters]::WorkArea.Height)
         $ui.Planes.Visibility = 'Collapsed'
         $ui.Nota.Text = ''
@@ -692,6 +698,27 @@
             $dialogo.SelectedPath = $ui.Medios.Tag
             if ($dialogo.ShowDialog() -eq 'OK') { $ui.Medios.Tag = $dialogo.SelectedPath; $ui.Medios.ToolTip = $dialogo.SelectedPath }
         } finally { $dialogo.Dispose() }
+    })
+    $ui.Volver.Add_Click({
+        if ($ui.Volver.Visibility -ne 'Visible') { return }
+        $sesionUI.Trabajo.Proceso.Dispose()
+        $sesionUI.Trabajo = $null
+        $sesionUI.Leidas = 0
+        $sesionUI.Final = $false
+        $sesionUI.Resumen = ''
+        $sesionUI.Reloj = $null
+        $filas.Clear()
+        $ui.Tareas.Children.Clear()
+        foreach ($casilla in $ui.Opciones.Children) { $casilla.IsChecked = $false }
+        $ui.Tiempo.Text = ''
+        $ui.Nota.Text = ''
+        $ui.Informe.Visibility = 'Collapsed'
+        $ui.Volver.Visibility = 'Collapsed'
+        $ui.Titulo.Text = $menu.Titulo
+        $ui.Descripcion.Text = $menu.Descripcion
+        $ui.Planes.Visibility = 'Visible'
+        $ventana.Height = $menu.Altura
+        $null = $ui.Opciones.Children[0].Focus()
     })
     $ui.Instalar.Add_Click({ Comenzar })
     $ui.Informe.Add_Click({ Start-Process notepad.exe -ArgumentList ('"{0}"' -f $sesionUI.Trabajo.Registro) })
