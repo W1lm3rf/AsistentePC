@@ -2,7 +2,7 @@
     $aplicacion = {
     $ErrorActionPreference = 'Stop'
 
-    $version = '1.1.1'
+    $version = '1.1.2'
     $catalogo = [ordered]@{
         'Controladores HP y Windows Update' = @('HP Image Assistant','Windows Update')
         'WHO Anthro y AnthroPlus' = @('WHO Anthro','WHO AnthroPlus')
@@ -193,29 +193,32 @@
         }
 
         function Producto-Registrado($nombre) {
-            $claves = @('HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*',
-                'HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\*',
-                'HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*')
+            $ruta = 'SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall'
             $patron = '^' + [regex]::Escape($nombre) + '(?:\s+(?:version\s+)?\d[\d.]*)?$'
-            return [bool](Get-ItemProperty $claves -ErrorAction SilentlyContinue | Where-Object { $_.DisplayName -match $patron } | Select-Object -First 1)
+            foreach ($ubicacion in 'LocalMachine','CurrentUser') {
+                foreach ($vista in 'Registry64','Registry32') {
+                    $raiz = [Microsoft.Win32.RegistryKey]::OpenBaseKey($ubicacion,$vista)
+                    try {
+                        $productos = $raiz.OpenSubKey($ruta)
+                        if (!$productos) { continue }
+                        try {
+                            foreach ($id in $productos.GetSubKeyNames()) {
+                                try { $producto = $productos.OpenSubKey($id) }
+                                catch [System.Security.SecurityException] { continue }
+                                catch [UnauthorizedAccessException] { continue }
+                                if (!$producto) { continue }
+                                try { if ($producto.GetValue('DisplayName') -match $patron) { return $true } }
+                                finally { $producto.Dispose() }
+                            }
+                        } finally { $productos.Dispose() }
+                    } finally { $raiz.Dispose() }
+                }
+            }
+            return $false
         }
 
         function Instalar-Anthro($nombre, $url, $hash, $archivo) {
-            Avance 'Comprobando instalacion y requisitos'
             if (Producto-Registrado $nombre) { Anotar $nombre 'OK' 'Ya figura instalado.'; return }
-            if ($requisito.Mensaje) { Anotar $nombre 'PENDIENTE' $requisito.Mensaje; return }
-            if (!(Test-Path -LiteralPath "$env:windir\Microsoft.NET\Framework\v2.0.50727\mscorwks.dll")) {
-                try {
-                    if ([Environment]::OSVersion.Version.Build -ge 28000) { throw 'Use el instalador .NET Framework 3.5 de Microsoft para esta version de Windows.' }
-                    $fx = Enable-WindowsOptionalFeature -Online -FeatureName NetFx3 -All -NoRestart -ErrorAction Stop
-                    if ($fx.RestartNeeded) { $estado.Reinicio = $true; throw 'Reinicie el equipo para activar .NET Framework 3.5.' }
-                    if (!(Test-Path -LiteralPath "$env:windir\Microsoft.NET\Framework\v2.0.50727\mscorwks.dll")) { throw 'Compruebe la activacion de .NET Framework 3.5.' }
-                } catch {
-                    $requisito.Mensaje = "Requisito .NET Framework 3.5: $($_.Exception.Message) Despues repita la opcion 2."
-                    Anotar $nombre 'PENDIENTE' $requisito.Mensaje
-                    return
-                }
-            }
             Avance 'Descargando y verificando el instalador'
             $zip = Descargar $url "$archivo.zip" $hash
             $carpeta = Join-Path $Directorio $nombre
@@ -381,7 +384,6 @@
             catch [IO.IOException] { throw 'No se pudo tomar el bloqueo de ejecucion. Si ya hay una sesion en curso, espere su informe.' }
             $null = New-Item -ItemType Directory -Path $staging
             $tareas = [ordered]@{'HP Image Assistant' = { Actualizar-HP }; 'Windows Update' = { Actualizar-Windows }}
-            $requisito = @{Mensaje = ''}
             $tareas['WHO Anthro'] = { Instalar-Anthro 'WHO Anthro' 'https://cdn.who.int/media/docs/default-source/child-growth/child-growth-standards/software/who_anthro_setup.zip' 'E5DCBD4F11EBA3FD523D9A30C06F4CA69C25CE8865EB0E0D2A280197F1DC1B60' 'WHO_Anthro_setup.exe' }
             $tareas['WHO AnthroPlus'] = { Instalar-Anthro 'WHO AnthroPlus' 'https://cdn.who.int/media/docs/default-source/child-growth/growth-reference-5-19-years/who_anthroplus_setup.zip' 'CA716CBD3F427C1AB8405AD58135B5D4EDF791325D9AE8CDC24CB8ACCE2F1785' 'WHO_AnthroPlus_setup.exe' }
             $tareas['Office'] = { Instalar-Office }
