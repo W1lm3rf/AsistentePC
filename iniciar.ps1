@@ -2,10 +2,24 @@
     $aplicacion = {
     $ErrorActionPreference = 'Stop'
 
-    $version = '1.0.0'
+    $version = '1.1.0'
+    $catalogo = [ordered]@{
+        'Controladores HP y Windows Update' = @('HP Image Assistant','Windows Update')
+        'WHO Anthro y AnthroPlus' = @('WHO Anthro','WHO AnthroPlus')
+        'Office' = @('Office')
+        'Webex' = @('Webex')
+        'Zoom' = @('Zoom')
+        'Mozilla Firefox' = @('Mozilla Firefox')
+        'SQL' = @('SSMS 18','SQL Express 2019')
+        'Java' = @('Java')
+        'PCTriage' = @('PCTriage')
+        'SAP Logon' = @('SAP GUI','SAP Secure Login Client')
+        'Python 3.15.2' = @('Python 3.15.2')
+        'Power BI Desktop' = @('Power BI Desktop')
+    }
 
     function Invoke-Mantenimiento {
-        param([int]$Opcion, [string]$Directorio)
+        param([string[]]$Seleccion, [string]$Directorio)
         $ErrorActionPreference = 'Stop'
         $ProgressPreference = 'SilentlyContinue'
         [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
@@ -26,8 +40,8 @@
             Add-Content -LiteralPath $registro -Value $linea -Encoding UTF8
         }
 
-        function Descargar($url, $nombre, $hash) {
-            $ruta = Join-Path $Directorio $nombre
+        function Descargar($url, $nombre, $hash, $destino = $Directorio) {
+            $ruta = Join-Path $destino $nombre
             Invoke-WebRequest -UseBasicParsing -Uri $url -OutFile $ruta
             if ((Get-FileHash -LiteralPath $ruta -Algorithm SHA256).Hash -ne $hash) {
                 throw "La huella de $nombre no coincide con la version verificada. Revise la descarga oficial."
@@ -178,7 +192,7 @@
             }
         }
 
-        function Tiene-Anthro($nombre) {
+        function Producto-Registrado($nombre) {
             $claves = @('HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*',
                 'HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\*',
                 'HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*')
@@ -188,7 +202,7 @@
 
         function Instalar-Anthro($nombre, $url, $hash, $archivo) {
             Avance 'Comprobando instalacion y requisitos'
-            if (Tiene-Anthro $nombre) { Anotar $nombre 'OK' 'Ya figura instalado.'; return }
+            if (Producto-Registrado $nombre) { Anotar $nombre 'OK' 'Ya figura instalado.'; return }
             if ($requisito.Mensaje) { Anotar $nombre 'PENDIENTE' $requisito.Mensaje; return }
             if (!(Test-Path -LiteralPath "$env:windir\Microsoft.NET\Framework\v2.0.50727\mscorwks.dll")) {
                 try {
@@ -210,26 +224,208 @@
             $codigo = Ejecutar (Join-Path $carpeta $archivo) ('/SP- /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /RESTARTEXITCODE=3010 /LOG="{0}"' -f (Join-Path $Directorio "$nombre.log"))
             if ($codigo -eq 3010) { $estado.Reinicio = $true }
             if ($codigo -notin 0,3010) { throw "El instalador devolvio $codigo. Consulte $nombre.log." }
-            if (!(Tiene-Anthro $nombre)) { throw "Instalacion sin confirmar en Windows. Consulte $nombre.log." }
+            if (!(Producto-Registrado $nombre)) { throw "Instalacion sin confirmar en Windows. Consulte $nombre.log." }
             Anotar $nombre 'OK' 'Instalacion confirmada en Windows.'
         }
 
+        function Obtener-Medio($archivo, $huella, $url) {
+            $origen = Join-Path $carpetaMedios $archivo
+            if (!(Test-Path -LiteralPath $origen -PathType Leaf)) {
+                if ($url) { return Descargar $url $archivo $huella $staging }
+                throw [IO.FileNotFoundException]::new("Falta $archivo en $carpetaMedios. Copie el paquete y repita la seleccion.")
+            }
+            $copia = Join-Path $staging $archivo
+            Copy-Item -LiteralPath $origen -Destination $copia
+            if ((Get-FileHash -LiteralPath $copia).Hash -ne $huella) { throw "La huella de $archivo no coincide con el instalador verificado." }
+            return $copia
+        }
+
+        function Validar-Microsoft($ruta) {
+            $firma = Get-AuthenticodeSignature -LiteralPath $ruta
+            if ($firma.Status -ne 'Valid' -or $firma.SignerCertificate.GetNameInfo('SimpleName',$false) -ne 'Microsoft Corporation') {
+                throw "No se pudo verificar la firma de Microsoft en $ruta."
+            }
+        }
+
+        function Revisar-Codigo([int]$codigo, [switch]$SAP) {
+            if ($codigo -eq 0) { return }
+            if ($codigo -in 3010,1641 -or ($SAP -and $codigo -in 129,130)) {
+                $estado.Reinicio = $true
+                $paso.Reinicio = $true
+                return
+            }
+            if ($SAP -and $codigo -eq 145) { $estado.Reinicio = $true }
+            throw "El instalador devolvio $codigo. Consulte los registros en $Directorio."
+        }
+
+        function Instalar-WinGet($id, $opciones) {
+            $winget = (Get-Command winget.exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1).Source
+            if (!$winget) { throw [IO.FileNotFoundException]::new('Instale o actualice Instalador de aplicaciones (WinGet) y vuelva a intentarlo.') }
+            Avance 'Descargando e instalando con WinGet'
+            $log = Join-Path $Directorio "$id.log"
+            $argsWG = 'install --id {0} --exact --source winget --silent --disable-interactivity --accept-package-agreements --accept-source-agreements --log "{1}" {2}' -f $id,$log,$opciones
+            $codigo = Ejecutar $winget $argsWG
+            # APPINSTALLER_CLI_ERROR_UPDATE_NOT_APPLICABLE
+            if (('{0:X8}' -f [int]$codigo) -eq '8A15002B') { Anotar $tarea 'OK' 'WinGet informa que ya esta instalado y al dia.'; return }
+            Revisar-Codigo $codigo
+            Anotar $tarea 'OK' 'WinGet completo la instalacion.'
+        }
+
+        function Instalar-Office {
+            $config = Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Office\ClickToRun\Configuration' -ErrorAction SilentlyContinue
+            $producto = 'O365ProPlusRetail'
+            if ($config.ProductReleaseIds -split ',' -contains $producto) { Anotar $tarea 'OK' 'Microsoft 365 Apps para empresas ya esta instalado.'; return }
+            if ($config.ProductReleaseIds) {
+                Anotar $tarea 'PENDIENTE' "Hay una edicion Click-to-Run existente ($($config.ProductReleaseIds)). Revise la licencia antes de cambiar la instalacion."
+                return
+            }
+            Avance 'Descargando Office Deployment Tool'
+            $odt = Join-Path $Directorio 'OfficeDeploymentTool.exe'
+            Invoke-WebRequest -UseBasicParsing 'https://officecdn.microsoft.com/pr/wsus/setup.exe' -OutFile $odt
+            Validar-Microsoft $odt
+            $xml = Join-Path $Directorio 'office.xml'
+            Set-Content -LiteralPath $xml -Encoding UTF8 -Value '<Configuration><Add OfficeClientEdition="64" Channel="Current"><Product ID="O365ProPlusRetail"><Language ID="es-es" /></Product></Add><Display Level="None" AcceptEULA="TRUE" /></Configuration>'
+            Avance 'Instalando Microsoft 365 Apps'
+            Revisar-Codigo (Ejecutar $odt ('/configure "{0}"' -f $xml))
+            $final = Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Office\ClickToRun\Configuration' -ErrorAction SilentlyContinue
+            if ($final.ProductReleaseIds -split ',' -notcontains $producto) { throw 'No se encontro el producto de Office despues de la instalacion.' }
+            Anotar $tarea 'OK' 'Office instalado. La activacion depende de su licencia.'
+        }
+
+        function Instalar-SSMS {
+            $ssms = Join-Path ([Environment]::GetFolderPath('ProgramFilesX86')) 'Microsoft SQL Server Management Studio 18\Common7\IDE\Ssms.exe'
+            if (Test-Path -LiteralPath $ssms) { Anotar $tarea 'OK' 'SSMS 18 ya instalado.'; return }
+            Avance 'Preparando SSMS 18'
+            $exe = Obtener-Medio 'SSMS-Setup-ENU.exe' '4B6C6D464FF88617E365EB256A52EE129B0CA3EC711DD9DE00CAD0C94047A07A' 'https://download.microsoft.com/download/5/4/E/54EC1AD8-042C-4CA3-85AB-BA307CF73710/SSMS-Setup-ENU.exe'
+            Avance 'Instalando SSMS 18'
+            Revisar-Codigo (Ejecutar $exe '/install /quiet /norestart')
+            if (!$paso.Reinicio -and !(Test-Path -LiteralPath $ssms)) { throw 'No se pudo confirmar SSMS 18 en su ubicacion predeterminada.' }
+            Anotar $tarea 'OK' 'Instalador de SSMS finalizado.'
+        }
+
+        function Estado-Instancia {
+            $raiz = 'HKLM:\SOFTWARE\Microsoft\Microsoft SQL Server'
+            $id = (Get-ItemProperty "$raiz\Instance Names\SQL" -ErrorAction SilentlyContinue).MSSQLSERVER
+            if ($id) {
+                $datos = Get-ItemProperty "$raiz\$id\Setup" -ErrorAction SilentlyContinue
+                if ($datos.Version -like '15.*' -and $datos.Edition -match 'Express' -and (Get-Service MSSQLSERVER -ErrorAction SilentlyContinue)) { return 'Instalada' }
+                return 'Ocupada'
+            }
+            if (Get-Service MSSQLSERVER -ErrorAction SilentlyContinue) { return 'Ocupada' }
+            return 'Libre'
+        }
+
+        function Instalar-SQL {
+            switch (Estado-Instancia) {
+                'Instalada' { Anotar $tarea 'OK' 'SQL Express 2019 ya ocupa la instancia predeterminada.'; return }
+                'Ocupada' { Anotar $tarea 'PENDIENTE' 'MSSQLSERVER ya esta ocupada. Revise la instancia existente.'; return }
+            }
+            Avance 'Descargando el medio de SQL Express 2019'
+            $descargador = Obtener-Medio 'SQL2019-SSEI-Expr.exe' '37CC32717ABA3B6633071EC176C6728E05570CFA5CF4C67F54421A0A2B4493C2' 'https://go.microsoft.com/fwlink/?linkid=866658'
+            $media = (New-Item -ItemType Directory -Path (Join-Path $staging 'SQLMedia')).FullName
+            Revisar-Codigo (Ejecutar $descargador ('/ACTION=Download /MEDIATYPE=Core /MEDIAPATH="{0}" /QUIET' -f $media))
+            $paquetes = @(Get-ChildItem -LiteralPath $media -Recurse -File -Filter 'SQLEXPR_x64_*.exe')
+            if ($paquetes.Count -ne 1) { throw 'Falta el medio Core x64 de SQL Express 2019.' }
+            Validar-Microsoft $paquetes[0].FullName
+            $extraido = Join-Path $media 'Core'
+            Revisar-Codigo (Ejecutar $paquetes[0].FullName ('/q /x:"{0}"' -f $extraido))
+            $setup = Join-Path $extraido 'setup.exe'
+            Validar-Microsoft $setup
+            Avance 'Instalando el motor en MSSQLSERVER'
+            Revisar-Codigo (Ejecutar $setup '/Q /ACTION=Install /FEATURES=SQLENGINE /INSTANCENAME=MSSQLSERVER /ADDCURRENTUSERASSQLADMIN=True /IACCEPTSQLSERVERLICENSETERMS')
+            if (!$paso.Reinicio -and (Estado-Instancia) -ne 'Instalada') { throw 'No se pudo confirmar SQL Express 2019 en MSSQLSERVER.' }
+            Anotar $tarea 'OK' 'Instalacion de la instancia predeterminada finalizada.'
+        }
+
+        function Verificar-Local {
+            $bases = @($env:ProgramFiles, [Environment]::GetFolderPath('ProgramFilesX86'))
+            switch ($tarea) {
+                'SAP GUI' {
+                    foreach ($baseSAP in $bases) {
+                        $exe = Get-Item (Join-Path $baseSAP 'SAP\FrontEnd\SAPgui\saplogon.exe') -ErrorAction SilentlyContinue
+                        if ($exe) { return $true }
+                    }
+                    return $false
+                }
+                'SAP Secure Login Client' {
+                    return [bool](Get-Service 'sap.securelogin.service' -ErrorAction SilentlyContinue)
+                }
+                'Python 3.15.2' { return (Producto-Registrado 'Python 3.15.2 (64-bit)') }
+                'Power BI Desktop' {
+                    return (Test-Path -LiteralPath (Join-Path $env:ProgramFiles 'Microsoft Power BI Desktop\bin\PBIDesktop.exe'))
+                }
+                'PCTriage' { return (Producto-Registrado 'PCTriage') }
+            }
+        }
+
+        function Instalar-Local($archivo,$huella,$argumentos,[switch]$MSI,[switch]$SAP) {
+            Avance 'Verificando el instalador'
+            $ruta = Obtener-Medio $archivo $huella
+            Avance 'Instalando'
+            if ($MSI) {
+                $argsMSI = '/i "{0}" /qn /norestart /L*v "{1}"' -f $ruta,(Join-Path $Directorio 'PCTriage.log')
+                $codigo = Ejecutar (Join-Path $env:windir 'System32\msiexec.exe') $argsMSI
+            } else { $codigo = Ejecutar $ruta $argumentos }
+            Revisar-Codigo $codigo -SAP:$SAP
+            if (!$paso.Reinicio -and !(Verificar-Local)) { throw "El instalador termino pero no se pudo confirmar $tarea en Windows." }
+            Anotar $tarea 'OK' 'Instalacion finalizada.'
+        }
+
+        $carpetaMedios = Get-Content -LiteralPath (Join-Path $Directorio 'origen.txt') -Encoding UTF8 -ErrorAction SilentlyContinue
+        if (!$carpetaMedios) { $carpetaMedios = $env:ASISTENTEPC_INSTALADORES }
+        if (!$carpetaMedios) { $carpetaMedios = Join-Path $env:SystemDrive 'SWSetup\sp174326\instaladores-desde-MV' }
+        $staging = Join-Path $Directorio 'Paquetes'
         $bloqueo = $null
         try {
             try { $bloqueo = [IO.File]::Open((Join-Path $base 'ejecucion.lock'), 'OpenOrCreate', 'ReadWrite', 'None') }
             catch [IO.IOException] { throw 'No se pudo tomar el bloqueo de ejecucion. Si ya hay una sesion en curso, espere su informe.' }
+            $null = New-Item -ItemType Directory -Path $staging
             $tareas = [ordered]@{'HP Image Assistant' = { Actualizar-HP }; 'Windows Update' = { Actualizar-Windows }}
-            if ($Opcion -eq 2) {
-                $requisito = @{Mensaje = ''}
-                $tareas['WHO Anthro'] = { Instalar-Anthro 'WHO Anthro' 'https://cdn.who.int/media/docs/default-source/child-growth/child-growth-standards/software/who_anthro_setup.zip' 'E5DCBD4F11EBA3FD523D9A30C06F4CA69C25CE8865EB0E0D2A280197F1DC1B60' 'WHO_Anthro_setup.exe' }
-                $tareas['WHO AnthroPlus'] = { Instalar-Anthro 'WHO AnthroPlus' 'https://cdn.who.int/media/docs/default-source/child-growth/growth-reference-5-19-years/who_anthroplus_setup.zip' 'CA716CBD3F427C1AB8405AD58135B5D4EDF791325D9AE8CDC24CB8ACCE2F1785' 'WHO_AnthroPlus_setup.exe' }
+            $requisito = @{Mensaje = ''}
+            $tareas['WHO Anthro'] = { Instalar-Anthro 'WHO Anthro' 'https://cdn.who.int/media/docs/default-source/child-growth/child-growth-standards/software/who_anthro_setup.zip' 'E5DCBD4F11EBA3FD523D9A30C06F4CA69C25CE8865EB0E0D2A280197F1DC1B60' 'WHO_Anthro_setup.exe' }
+            $tareas['WHO AnthroPlus'] = { Instalar-Anthro 'WHO AnthroPlus' 'https://cdn.who.int/media/docs/default-source/child-growth/growth-reference-5-19-years/who_anthroplus_setup.zip' 'CA716CBD3F427C1AB8405AD58135B5D4EDF791325D9AE8CDC24CB8ACCE2F1785' 'WHO_AnthroPlus_setup.exe' }
+            $tareas['Office'] = { Instalar-Office }
+            $tareas['Webex'] = { Instalar-WinGet 'Cisco.Webex' '--scope machine' }
+            $tareas['Zoom'] = { Instalar-WinGet 'Zoom.Zoom' '--scope machine' }
+            $tareas['Mozilla Firefox'] = { Instalar-WinGet 'Mozilla.Firefox' '--scope machine' }
+            $tareas['SSMS 18'] = { Instalar-SSMS }
+            $tareas['SQL Express 2019'] = { Instalar-SQL }
+            $tareas['Java'] = { Instalar-WinGet 'Oracle.JavaRuntimeEnvironment' '--architecture x86 --scope machine' }
+            $tareas['PCTriage'] = {
+                if (Producto-Registrado 'PCTriage') { Anotar $tarea 'OK' 'Ya instalado.' }
+                else { Instalar-Local 'PCTriage.msi' 'E6A467F87952992424185B5EEB8D28E34E9591405220E298346D372AC795900F' '' -MSI }
             }
+            $tareas['SAP GUI'] = { Instalar-Local 'SAPGUI_800_6-80006341 Aplicación.exe' '0EE74AC88428DB86EA433E329AC17493AC1645A54624F9BD2672DF7B004171DF' '/silent /product="SAPGUI"' -SAP }
+            $tareas['SAP Secure Login Client'] = { Instalar-Local 'SAPSetupSLC02_4-80001954 1 Complemento.exe' '484147BB5BB769C47E9F4BE549113C1431554E1D394B989DF47D59EC2DD44159' '/silent /product="SLC"' -SAP }
+            $tareas['Python 3.15.2'] = {
+                $archivo = 'python-3.15.2-amd64 PYTHON.exe'
+                if (Producto-Registrado 'Python 3.15.2 (64-bit)') { Anotar $tarea 'OK' 'Ya instalado.' }
+                elseif (Test-Path -LiteralPath (Join-Path $carpetaMedios $archivo)) {
+                    Instalar-Local $archivo '06E225A228191B0F4D1DCF6905FBB21BF9F6970D13A2EC63137AB9BEE76F15AA' '/quiet InstallAllUsers=1 Include_test=0'
+                } else { Instalar-WinGet 'Python.Python.3.15' '--version 3.15.2 --architecture x64 --scope machine' }
+            }
+            $tareas['Power BI Desktop'] = {
+                $archivo = 'PBI POWER BI DesktopSetup_x64.exe'
+                if (Verificar-Local) { Anotar $tarea 'OK' 'Ya instalado.' }
+                elseif (Test-Path -LiteralPath (Join-Path $carpetaMedios $archivo)) {
+                    Instalar-Local $archivo '55E8EE44AA908D75EDAED4BDB1A34863F41C047951F3724F298486FE07049F2D' '-quiet -norestart ACCEPT_EULA=1'
+                } else { Instalar-WinGet 'Microsoft.PowerBI' '--architecture x64 --scope machine' }
+            }
+            $dependencias = @{'SQL Express 2019'='SSMS 18'; 'SAP Secure Login Client'='SAP GUI'}
+            $listos = @{}
             foreach ($tarea in $tareas.Keys) {
+                if ($tarea -notin $Seleccion) { continue }
+                $paso = @{Reinicio=$false}
                 $conteo = @{Total=$null; Procesados=0}
                 $inicio = $lineas.Count
-                try { & $tareas[$tarea] }
+                try {
+                    if ($dependencias.ContainsKey($tarea) -and !$listos[$dependencias[$tarea]]) {
+                        Anotar $tarea 'PENDIENTE' "Complete primero $($dependencias[$tarea]) y atienda cualquier reinicio pendiente."
+                    } else { & $tareas[$tarea] }
+                } catch [IO.FileNotFoundException] { Anotar $tarea 'PENDIENTE' $_.Exception.Message }
                 catch { Anotar $tarea 'ERROR' $_.Exception.Message }
                 $resultados = $lineas.GetRange($inicio, $lineas.Count - $inicio)
+                $listos[$tarea] = !$paso.Reinicio -and !($resultados -match '^\[(ERROR|PENDIENTE|NO APLICA)\]')
                 $fin = if ($resultados -match '^\[ERROR\]') { 'Finalizado con errores' }
                 elseif ($resultados -match '^\[PENDIENTE\]') { 'Requiere atencion' }
                 elseif ($resultados -match '^\[NO APLICA\]') { 'No aplica' }
@@ -240,7 +436,15 @@
             try { if ((New-Object -ComObject Microsoft.Update.SystemInfo).RebootRequired) { $estado.Reinicio = $true } }
             catch { Anotar 'Reinicio' 'PENDIENTE' 'Compruebe en Windows Update si hay un reinicio pendiente.' }
         } catch { Anotar 'AsistentePC' 'ERROR' $_.Exception.Message }
-        finally { if ($bloqueo) { $bloqueo.Dispose() } }
+        finally {
+            if ($bloqueo) {
+                $bloqueo.Dispose()
+                $ubicacion = Get-Item -LiteralPath $staging -ErrorAction SilentlyContinue
+                if ($ubicacion -and $ubicacion.Parent.FullName -eq [IO.Path]::GetFullPath($Directorio) -and $ubicacion.Name -eq 'Paquetes') {
+                    Remove-Item -LiteralPath $ubicacion.FullName -Recurse -Force -ErrorAction SilentlyContinue
+                }
+            }
+        }
 
         $titulo = if ($estado.Fallos) { 'Finalizado con errores' } elseif ($estado.Pendientes) { 'Finalizado con pasos pendientes' } else { 'Proceso completado' }
         $reinicio = if ($estado.Reinicio) { 'Nota: reinicie el equipo para aplicar las actualizaciones. Guarde su trabajo, reinicie y repita el menu para comprobar lo pendiente.' } else { 'Sin solicitud de reinicio detectada.' }
@@ -251,7 +455,7 @@
     }
 
     Add-Type -AssemblyName PresentationFramework
-    function Iniciar-Trabajo([int]$opcion) {
+    function Iniciar-Trabajo([string[]]$seleccion) {
         $identidad = [Security.Principal.WindowsIdentity]::GetCurrent()
         if (!([Security.Principal.WindowsPrincipal]::new($identidad)).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
             throw 'Abre PowerShell como administrador y vuelve a ejecutar el comando.'
@@ -262,25 +466,41 @@
         $null = New-Item -ItemType Directory -Path $directorio -Force
         $trabajo = Join-Path $directorio 'trabajo.ps1'
         $contenido = @(
-            'param([int]$Opcion)'
+            '# AsistentePC - proceso de mantenimiento'
             'function Invoke-Mantenimiento {'
             (Get-Item Function:\Invoke-Mantenimiento).Definition
             '}'
-            'Invoke-Mantenimiento $Opcion $PSScriptRoot'
+            'Invoke-Mantenimiento @(Get-Content -LiteralPath (Join-Path $PSScriptRoot "seleccion.txt") -Encoding UTF8) $PSScriptRoot'
         )
+        Set-Content -LiteralPath (Join-Path $directorio 'seleccion.txt') -Value $seleccion -Encoding UTF8
+        Set-Content -LiteralPath (Join-Path $directorio 'origen.txt') -Value $ui.Medios.Tag -Encoding UTF8
         Set-Content -LiteralPath $trabajo -Value $contenido -Encoding UTF8
         $registro = Join-Path $directorio 'resultado.txt'
-        Set-Content -LiteralPath $registro -Value "AsistentePC v$version. Opcion $opcion. Inicio: $(Get-Date -Format s)" -Encoding UTF8
+        Set-Content -LiteralPath $registro -Value "AsistentePC v$version. Seleccion: $($seleccion -join ', '). Inicio: $(Get-Date -Format s)" -Encoding UTF8
         $motor = Join-Path $env:windir 'System32\WindowsPowerShell\v1.0\powershell.exe'
-        $p = Start-Process $motor -ArgumentList ('-NoProfile -NonInteractive -ExecutionPolicy RemoteSigned -File "{0}" {1}' -f $trabajo,$opcion) -PassThru -WindowStyle Hidden -RedirectStandardError (Join-Path $directorio 'motor-error.txt')
+        $p = Start-Process $motor -ArgumentList ('-NoProfile -NonInteractive -ExecutionPolicy RemoteSigned -File "{0}"' -f $trabajo) -PassThru -WindowStyle Hidden -RedirectStandardError (Join-Path $directorio 'motor-error.txt')
         return @{Proceso=$p; Registro=$registro}
     }
 
     [xml]$vista = @'
 <Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
- Title="AsistentePC" Width="700" Height="414" MinWidth="420" MinHeight="350" WindowStartupLocation="CenterScreen"
+ Title="AsistentePC" Width="1030" Height="532" MinWidth="420" MinHeight="350" WindowStartupLocation="CenterScreen"
  Background="#F4F7FA" FontFamily="Segoe UI" Foreground="#172D41" UseLayoutRounding="True">
  <Window.Resources>
+  <Style TargetType="CheckBox">
+   <Setter Property="Margin" Value="4"/><Setter Property="MinHeight" Value="91"/><Setter Property="Cursor" Value="Hand"/>
+   <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="CheckBox">
+    <Border x:Name="Card" BorderBrush="#C6D4DB" BorderThickness="2" Background="White" CornerRadius="8" Padding="10,7">
+     <StackPanel><Border x:Name="Mark" HorizontalAlignment="Right" Width="18" Height="18" CornerRadius="3" BorderThickness="1" BorderBrush="#657B84"><TextBlock x:Name="Tick" Text="✓" Visibility="Hidden" HorizontalAlignment="Center" Foreground="White"/></Border>
+      <ContentPresenter Margin="0,4,0,2"/></StackPanel>
+    </Border>
+    <ControlTemplate.Triggers>
+     <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Card" Property="BorderBrush" Value="#539789"/></Trigger>
+     <Trigger Property="IsChecked" Value="True"><Setter TargetName="Card" Property="Background" Value="#E1F4EB"/><Setter TargetName="Card" Property="BorderBrush" Value="#167E65"/><Setter TargetName="Mark" Property="Background" Value="#167E65"/><Setter TargetName="Tick" Property="Visibility" Value="Visible"/></Trigger>
+     <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="Card" Property="BorderBrush" Value="#2457A0"/></Trigger>
+    </ControlTemplate.Triggers>
+   </ControlTemplate></Setter.Value></Setter>
+  </Style>
   <Style TargetType="Button">
    <Setter Property="Cursor" Value="Hand"/><Setter Property="Background" Value="White"/>
    <Setter Property="Foreground" Value="#172D41"/><Setter Property="Padding" Value="18,12"/>
@@ -290,6 +510,7 @@
      <ContentPresenter VerticalAlignment="Center" HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}" RecognizesAccessKey="True"/>
     </Border>
     <ControlTemplate.Triggers>
+     <Trigger Property="IsEnabled" Value="False"><Setter TargetName="Box" Property="Opacity" Value=".45"/></Trigger>
      <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Box" Property="BorderBrush" Value="#078879"/></Trigger>
      <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="Box" Property="BorderBrush" Value="#007C73"/></Trigger>
      <Trigger Property="IsPressed" Value="True"><Setter TargetName="Box" Property="Opacity" Value="0.78"/></Trigger>
@@ -306,17 +527,15 @@
   </Border>
   <ScrollViewer VerticalScrollBarVisibility="Auto">
    <StackPanel Margin="26,20,26,18">
-    <TextBlock Name="Titulo" FontSize="27" FontWeight="SemiBold" TextWrapping="Wrap" Text="Mantenimiento del equipo"/>
-    <TextBlock Name="Descripcion" Margin="0,4,0,15" Foreground="#425C6D" FontSize="14" TextWrapping="Wrap" Text="Elige una opción para comenzar."/>
+    <TextBlock Name="Titulo" FontSize="27" FontWeight="SemiBold" TextWrapping="Wrap" Text="¿Qué quieres instalar o actualizar?"/>
+    <TextBlock Name="Descripcion" Margin="0,4,0,15" Foreground="#425C6D" FontSize="14" TextWrapping="Wrap" Text="Selecciona los programas y pulsa Instalar."/>
     <StackPanel Name="Planes">
-     <Button Name="Basico" AutomationProperties.Name="Actualizar equipo" Margin="0,0,0,10"><StackPanel>
-      <TextBlock FontSize="18" FontWeight="SemiBold" Text="Actualizar equipo"/>
-      <TextBlock Margin="0,4,0,0" TextWrapping="Wrap" Text="Controladores HP y Windows Update"/>
-     </StackPanel></Button>
-     <Button Name="Completo" Background="#E5F5F0" AutomationProperties.Name="Actualizar e instalar aplicaciones OMS"><StackPanel>
-      <TextBlock FontSize="18" FontWeight="SemiBold" TextWrapping="Wrap" Text="Actualizar e instalar aplicaciones OMS"/>
-      <TextBlock Margin="0,4,0,0" TextWrapping="Wrap" Text="Controladores HP, Windows Update, WHO Anthro y WHO AnthroPlus"/>
-     </StackPanel></Button>
+     <UniformGrid Name="Opciones" Columns="6"/>
+     <DockPanel Margin="4,21,4,0">
+      <Button DockPanel.Dock="Right" Name="Instalar" Background="#C5EBDE" HorizontalContentAlignment="Center" MinWidth="132" Content="Instalar" IsEnabled="False"/>
+      <Button Name="Medios" DockPanel.Dock="Left" Content="Carpeta de instaladores…" Margin="0,0,12,0" Visibility="Collapsed"/>
+      <TextBlock Name="Cantidad" Text="0 seleccionados" VerticalAlignment="Center" Foreground="#425C6D"/>
+     </DockPanel>
     </StackPanel>
     <StackPanel Name="Tareas"/>
     <TextBlock Name="Nota" Margin="0,12,0,8" FontSize="14" FontWeight="SemiBold" TextWrapping="Wrap"/>
@@ -329,7 +548,7 @@
     $ventana = [Windows.Markup.XamlReader]::Load([Xml.XmlNodeReader]::new($vista))
     $ventana.Title = "AsistentePC v$version"
     $ui = @{}
-    foreach ($nombre in 'Titulo','Descripcion','Planes','Basico','Completo','Tareas','Tiempo','Nota','Informe') {
+    foreach ($nombre in 'Titulo','Descripcion','Planes','Opciones','Instalar','Medios','Cantidad','Tareas','Tiempo','Nota','Informe') {
         $ui[$nombre] = $ventana.FindName($nombre)
     }
     $filas = @{}
@@ -403,17 +622,17 @@
         }
     }
 
-    function Comenzar($opcion) {
+    function Comenzar {
+        $nombres = @(foreach ($casilla in $ui.Opciones.Children) { if ($casilla.IsChecked) { $catalogo[$casilla.Tag] } })
+        if (!$nombres.Count) { return }
         if ($sesionUI.Trabajo) { return }
-        try { $sesionUI.Trabajo = Iniciar-Trabajo $opcion }
+        try { $sesionUI.Trabajo = Iniciar-Trabajo $nombres }
         catch { $ui.Nota.Text = $_.Exception.Message; return }
-        $ventana.Height = [Math]::Min($(if ($opcion -eq 2) { 610 } else { 485 }), [Windows.SystemParameters]::WorkArea.Height)
+        $ventana.Height = [Math]::Min((330 + 62 * $nombres.Count), [Windows.SystemParameters]::WorkArea.Height)
         $ui.Planes.Visibility = 'Collapsed'
         $ui.Nota.Text = ''
         $ui.Titulo.Text = 'Mantenimiento en curso'
         $ui.Descripcion.Text = 'Puedes cerrar esta ventana. Las tareas continuarán en segundo plano.'
-        $nombres = @('HP Image Assistant','Windows Update')
-        if ($opcion -eq 2) { $nombres += 'WHO Anthro','WHO AnthroPlus' }
         foreach ($nombre in $nombres) { Agregar-Fila $nombre }
         $ui.Informe.Visibility = 'Visible'
         $sesionUI.Reloj = [Diagnostics.Stopwatch]::StartNew()
@@ -421,8 +640,60 @@
     }
 
     $timer.Add_Tick({ Actualizar-Vista })
-    $ui.Basico.Add_Click({ Comenzar 1 })
-    $ui.Completo.Add_Click({ Comenzar 2 })
+    function Actualizar-Seleccion {
+        $cantidad = @($ui.Opciones.Children | Where-Object IsChecked).Count
+        $ui.Cantidad.Text = if ($cantidad -eq 1) { '1 seleccionado' } else { "$cantidad seleccionados" }
+        $local = @($ui.Opciones.Children | Where-Object { $_.IsChecked -and $_.Tag -in 'PCTriage','SAP Logon','SQL','Python 3.15.2','Power BI Desktop' })
+        $ui.Medios.Visibility = if ($local.Count) { 'Visible' } else { 'Collapsed' }
+        $ui.Instalar.IsEnabled = $cantidad -gt 0
+    }
+    $subtitulos = @{
+        'Office' = 'Microsoft 365 Empresas · x64'
+        'SQL' = 'SSMS 18 + Express 2019'
+        'Java' = 'JRE 8 · 32 bits'
+        'SAP Logon' = 'GUI + Secure Login Client'
+        'Python 3.15.2' = '64 bits'
+        'Power BI Desktop' = '64 bits'
+    }
+    foreach ($nombre in $catalogo.Keys) {
+        $casilla = [Windows.Controls.CheckBox]::new()
+        $casilla.Tag = $nombre
+        [Windows.Automation.AutomationProperties]::SetName($casilla,$nombre)
+        $panel = [Windows.Controls.StackPanel]::new()
+        $titulo = [Windows.Controls.TextBlock]::new()
+        $titulo.Text = $nombre
+        $titulo.TextWrapping = 'Wrap'
+        $titulo.FontWeight = 'SemiBold'
+        $null = $panel.Children.Add($titulo)
+        if ($subtitulos.ContainsKey($nombre)) {
+            $sub = [Windows.Controls.TextBlock]::new()
+            $sub.Text = $subtitulos[$nombre]
+            $sub.TextWrapping = 'Wrap'
+            $sub.FontSize = 11
+            $sub.Foreground = '#415B69'
+            $null = $panel.Children.Add($sub)
+        }
+        $casilla.Content = $panel
+        $casilla.Add_Checked({ Actualizar-Seleccion })
+        $casilla.Add_Unchecked({ Actualizar-Seleccion })
+        $null = $ui.Opciones.Children.Add($casilla)
+    }
+    $ventana.Add_SizeChanged({
+        $ui.Opciones.Columns = [Math]::Max(2,[Math]::Min(6,[int][Math]::Floor(($ventana.ActualWidth - 58)/145)))
+    })
+    $ui.Medios.Tag = if ($env:ASISTENTEPC_INSTALADORES) { $env:ASISTENTEPC_INSTALADORES } else { Join-Path $env:SystemDrive 'SWSetup\sp174326\instaladores-desde-MV' }
+    $ui.Medios.ToolTip = $ui.Medios.Tag
+    $ui.Medios.Add_Click({
+        Add-Type -AssemblyName System.Windows.Forms
+        $dialogo = [Windows.Forms.FolderBrowserDialog]::new()
+        try {
+            $dialogo.Description = 'Selecciona la carpeta con los instaladores de la organización.'
+            $dialogo.ShowNewFolderButton = $false
+            $dialogo.SelectedPath = $ui.Medios.Tag
+            if ($dialogo.ShowDialog() -eq 'OK') { $ui.Medios.Tag = $dialogo.SelectedPath; $ui.Medios.ToolTip = $dialogo.SelectedPath }
+        } finally { $dialogo.Dispose() }
+    })
+    $ui.Instalar.Add_Click({ Comenzar })
     $ui.Informe.Add_Click({ Start-Process notepad.exe -ArgumentList ('"{0}"' -f $sesionUI.Trabajo.Registro) })
     $ventana.Add_Closed({ $timer.Stop() })
     $null = $ventana.ShowDialog()
