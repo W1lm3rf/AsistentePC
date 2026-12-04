@@ -1,4 +1,8 @@
-# Historial de AsistentePC
+# Historial de ZeroStart
+
+## 1.2.1 · 4 de diciembre de 2026
+
+- Nueva identidad ZeroStart · Edición Forja, con tarjetas oscuras y acentos verde esmeralda en la selección y el progreso.
 
 ## 1.2.0 · 3 de diciembre de 2026
 
