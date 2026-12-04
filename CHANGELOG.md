@@ -1,5 +1,11 @@
 # Historial de AsistentePC
 
+## 1.2.0 · 3 de diciembre de 2026
+
+- PCTriage, SAP GUI y SAP Secure Login Client se descargan de la publicación privada v1 de W1lm3rf/AsistentePC-medios. Cada archivo se verifica por SHA-256 y se elimina tras el intento de instalación. SAP GUI se instala primero.
+- Al seleccionar PCTriage o SAP, el menú admite un token de GitHub con permiso de lectura de contenido sobre ese repositorio. También admite la variable ASISTENTEPC_MEDIOS_TOKEN para equipos preparados. La aplicación no guarda el token en el informe ni en disco.
+- SQL Express 2019 solicita el medio Core x64 en inglés y lo instala en MSSQLSERVER después de SSMS 18. Si el motor falla, el informe incluye el código hexadecimal y los registros nuevos que haya generado SQL Setup.
+
 ## 1.1.2 · 3 de diciembre de 2026
 
 - WHO Anthro y AnthroPlus pasan directamente a la descarga e instalación en los equipos preparados. Se elimina la comprobación y activación automática de .NET Framework 3.5.
