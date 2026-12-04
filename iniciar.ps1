@@ -2,7 +2,7 @@
     $aplicacion = {
     $ErrorActionPreference = 'Stop'
 
-    $version = '1.2.3'
+    $version = '1.2.4'
     $catalogo = [ordered]@{
         'Actualizaciones HP y Windows Update' = @('HP Image Assistant','Windows Update')
         'WHO Anthro y AnthroPlus' = @('WHO Anthro','WHO AnthroPlus')
@@ -499,8 +499,17 @@
         $staging = Join-Path $Directorio 'Paquetes'
         $bloqueo = $null
         try {
-            try { $bloqueo = [IO.File]::Open((Join-Path $base 'ejecucion.lock'), 'OpenOrCreate', 'ReadWrite', 'None') }
-            catch [IO.IOException] { throw 'No se pudo tomar el bloqueo de ejecucion. Si ya hay una sesion en curso, espere su informe.' }
+            $archivoBloqueo = Join-Path $base 'ejecucion.lock'
+            for ($intento = 0; !$bloqueo; $intento++) {
+                try { $bloqueo = [IO.File]::Open($archivoBloqueo, 'OpenOrCreate', 'ReadWrite', 'None') }
+                catch [IO.IOException] {
+                    $causa = $_.Exception.GetBaseException()
+                    $codigo = $causa.HResult -band 0xffff
+                    if ($codigo -notin 32,33) { throw "No se pudo abrir $archivoBloqueo (Windows $codigo). $($causa.Message)" }
+                    if ($intento -ge 8) { throw "Windows mantiene ocupado $archivoBloqueo (código $codigo). Vuelva a abrir ZeroStart para consultar la sesión activa. Si no aparece, revise qué proceso tiene abierto ese archivo." }
+                    Start-Sleep -Milliseconds 250
+                }
+            }
             $null = New-Item -ItemType Directory -Path $staging
             $tareas = [ordered]@{'HP Image Assistant' = { Actualizar-HP }; 'Windows Update' = { Actualizar-Windows }}
             $tareas['WHO Anthro'] = { Instalar-Anthro 'WHO Anthro' 'https://cdn.who.int/media/docs/default-source/child-growth/child-growth-standards/software/who_anthro_setup.zip' 'E5DCBD4F11EBA3FD523D9A30C06F4CA69C25CE8865EB0E0D2A280197F1DC1B60' 'WHO_Anthro_setup.exe' }
@@ -574,6 +583,24 @@
     }
 
     Add-Type -AssemblyName PresentationFramework
+    function Buscar-TrabajoActivo($base) {
+        $raiz = Join-Path $base 'Informes'
+        if (!(Test-Path -LiteralPath $raiz -PathType Container)) { return }
+        $patron = '(?i)\s-File\s+"(' + [regex]::Escape($raiz) + '\\\d{8}-\d{6}-[0-9a-f]{8})\\trabajo\.ps1"\s*$'
+        foreach ($motorActivo in Get-CimInstance Win32_Process -Filter "Name='powershell.exe'") {
+            if ($motorActivo.CommandLine -notmatch $patron) { continue }
+            $carpeta = $Matches[1]
+            $informe = Join-Path $carpeta 'resultado.txt'
+            $seleccionActiva = @(Get-Content -LiteralPath (Join-Path $carpeta 'seleccion.txt') -Encoding UTF8 -ErrorAction SilentlyContinue)
+            if (!$seleccionActiva.Count -or !(Test-Path -LiteralPath $informe -PathType Leaf)) { continue }
+            if ((Get-Content -LiteralPath $informe -Tail 1 -Encoding UTF8 -ErrorAction SilentlyContinue) -like 'Informe: *') { continue }
+            $proceso = Get-Process -Id $motorActivo.ProcessId -ErrorAction SilentlyContinue
+            if ($proceso -and !$proceso.HasExited -and [math]::Abs(($proceso.StartTime - $motorActivo.CreationDate).TotalSeconds) -lt 2) {
+                return @{Proceso=$proceso; Registro=$informe; Seleccion=$seleccionActiva; Recuperado=$true}
+            }
+        }
+    }
+
     function Iniciar-Trabajo([string[]]$seleccion) {
         $identidad = [Security.Principal.WindowsIdentity]::GetCurrent()
         if (!([Security.Principal.WindowsPrincipal]::new($identidad)).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
@@ -581,6 +608,24 @@
         }
         if (![Environment]::Is64BitProcess) { throw 'Abre PowerShell de 64 bits y vuelve a ejecutar el comando.' }
         $base = Join-Path $env:ProgramFiles 'AsistentePC'
+        $null = [IO.Directory]::CreateDirectory($base)
+        $puerta = $null
+        try {
+            # Serializar la búsqueda y el lanzamiento entre ventanas de este equipo.
+            for ($i=0; !$puerta; $i++) {
+                try { $puerta = [IO.File]::Open((Join-Path $base 'inicio.lock'),'OpenOrCreate','ReadWrite','None') }
+                catch [IO.IOException] {
+                    if (($_.Exception.GetBaseException().HResult -band 0xffff) -notin 32,33 -or $i -ge 40) { throw }
+                    Start-Sleep -Milliseconds 100
+                }
+            }
+            $activo = Buscar-TrabajoActivo $base
+            if ($activo) { $ui.TokenMedios.Clear(); return $activo }
+            return (Lanzar-Trabajo $seleccion $base)
+        } finally { if ($puerta) { $puerta.Dispose() } }
+    }
+
+    function Lanzar-Trabajo([string[]]$seleccion, $base) {
         $directorio = Join-Path $base ('Informes\{0}-{1}' -f (Get-Date -Format 'yyyyMMdd-HHmmss'), [guid]::NewGuid().ToString('N').Substring(0,8))
         $null = New-Item -ItemType Directory -Path $directorio -Force
         $trabajo = Join-Path $directorio 'trabajo.ps1'
@@ -609,7 +654,7 @@
             [Environment]::SetEnvironmentVariable('ASISTENTEPC_MEDIOS_TOKEN', $tokenAnterior, 'Process')
             $ui.TokenMedios.Clear()
         }
-        return @{Proceso=$p; Registro=$registro}
+        return @{Proceso=$p; Registro=$registro; Seleccion=$seleccion; Recuperado=$false}
     }
 
     [xml]$vista = @'
@@ -783,14 +828,20 @@
         $nombres = @(foreach ($casilla in $ui.Opciones.Children) { if ($casilla.IsChecked) { $catalogo[$casilla.Tag] } })
         if (!$nombres.Count) { return }
         if ($sesionUI.Trabajo) { return }
-        try { $sesionUI.Trabajo = Iniciar-Trabajo $nombres }
-        catch { $ui.Nota.Text = $_.Exception.Message; return }
+        try { Mostrar-Trabajo (Iniciar-Trabajo $nombres) }
+        catch { $ui.Nota.Text = $_.Exception.Message }
+    }
+
+    function Mostrar-Trabajo($trabajo) {
+        $sesionUI.Trabajo = $trabajo
+        $nombres = $trabajo.Seleccion
         $menu.Altura = $ventana.Height
         $ventana.Height = [Math]::Min((330 + 62 * $nombres.Count), [Windows.SystemParameters]::WorkArea.Height)
         $ui.Planes.Visibility = 'Collapsed'
         $ui.Nota.Text = ''
         $ui.Titulo.Text = 'Mantenimiento en curso'
-        $ui.Descripcion.Text = 'Puedes cerrar esta ventana. Las tareas continuarán en segundo plano.'
+        $ui.Descripcion.Text = if ($trabajo.Recuperado) { 'Sesión recuperada de este equipo. Estás viendo la selección y el informe originales.' }
+        else { 'Puedes cerrar esta ventana. Las tareas continuarán en segundo plano.' }
         foreach ($nombre in $nombres) { Agregar-Fila $nombre }
         $ui.Informe.Visibility = 'Visible'
         $sesionUI.Reloj = [Diagnostics.Stopwatch]::StartNew()
@@ -880,6 +931,13 @@
     $ui.Instalar.Add_Click({ Comenzar })
     $ui.Informe.Add_Click({ Start-Process notepad.exe -ArgumentList ('"{0}"' -f $sesionUI.Trabajo.Registro) })
     $ventana.Add_Closed({ $timer.Stop() })
+    $ventana.Add_ContentRendered({
+        if ($sesionUI.Trabajo) { return }
+        try {
+            $activo = Buscar-TrabajoActivo (Join-Path $env:ProgramFiles 'AsistentePC')
+            if ($activo) { Mostrar-Trabajo $activo }
+        } catch { $ui.Nota.Text = "No se pudo consultar la sesión anterior: $($_.Exception.Message)" }
+    })
     $null = $ventana.ShowDialog()
     }
 
