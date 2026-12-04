@@ -2,7 +2,7 @@
     $aplicacion = {
     $ErrorActionPreference = 'Stop'
 
-    $version = '1.1.2'
+    $version = '1.2.0'
     $catalogo = [ordered]@{
         'Controladores HP y Windows Update' = @('HP Image Assistant','Windows Update')
         'WHO Anthro y AnthroPlus' = @('WHO Anthro','WHO AnthroPlus')
@@ -23,6 +23,8 @@
         $ErrorActionPreference = 'Stop'
         $ProgressPreference = 'SilentlyContinue'
         [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+        $tokenMedios = $env:ASISTENTEPC_MEDIOS_TOKEN
+        [Environment]::SetEnvironmentVariable('ASISTENTEPC_MEDIOS_TOKEN', $null, 'Process')
         $base = Split-Path (Split-Path $Directorio)
         $estado = [ordered]@{ Fallos = 0; Pendientes = 0; Reinicio = $false }
         $lineas = [Collections.Generic.List[string]]::new()
@@ -243,6 +245,39 @@
             return $copia
         }
 
+        function Descargar-Privado($archivo, $huella) {
+            if (!$tokenMedios) {
+                throw [IO.FileNotFoundException]::new('Indique un token de lectura de AsistentePC-medios en el menú y repita la selección.')
+            }
+            $api = 'https://api.github.com/repos/W1lm3rf/AsistentePC-medios/releases'
+            $cabeceras = @{Authorization="Bearer $tokenMedios"; Accept='application/vnd.github+json'}
+            $ruta = Join-Path $staging $archivo
+            try {
+                $release = Invoke-RestMethod -Uri "$api/tags/v1" -Headers $cabeceras -UserAgent 'AsistentePC'
+                $recurso = $release.assets | Where-Object name -CEQ $archivo | Select-Object -First 1
+                if (!$recurso.id) { throw "La publicación v1 no contiene $archivo." }
+                # HttpWebRequest quita Authorization al seguir la redirección al almacén de GitHub.
+                $peticion = [Net.HttpWebRequest]::Create("$api/assets/$([long]$recurso.id)")
+                $peticion.UserAgent = 'AsistentePC'
+                $peticion.Accept = 'application/octet-stream'
+                $peticion.Headers['Authorization'] = $cabeceras.Authorization
+                $respuesta = $peticion.GetResponse()
+                try {
+                    $salida = [IO.File]::Create($ruta)
+                    try { $respuesta.GetResponseStream().CopyTo($salida) } finally { $salida.Dispose() }
+                } finally { $respuesta.Dispose() }
+            } catch {
+                $causa = $_.Exception.GetBaseException()
+                if ($causa.Response -and [int]$causa.Response.StatusCode -in 401,403,404) {
+                    throw [IO.FileNotFoundException]::new('GitHub denegó el acceso. Verifique que el token tenga Contents de lectura en W1lm3rf/AsistentePC-medios y repita la selección.')
+                }
+                throw "No se pudo descargar $archivo desde la publicación privada v1. Compruebe la conexión y la disponibilidad del archivo."
+            }
+            Avance 'Verificando la descarga'
+            if ((Get-FileHash -LiteralPath $ruta -Algorithm SHA256).Hash -ne $huella) { throw "La huella de $archivo no coincide con la versión publicada para AsistentePC." }
+            return $ruta
+        }
+
         function Validar-Microsoft($ruta) {
             $firma = Get-AuthenticodeSignature -LiteralPath $ruta
             if ($firma.Status -ne 'Valid' -or $firma.SignerCertificate.GetNameInfo('SimpleName',$false) -ne 'Microsoft Corporation') {
@@ -318,6 +353,32 @@
             return 'Libre'
         }
 
+        function Diagnostico-SQL($inicioSQL) {
+            $logs = Join-Path $env:ProgramFiles 'Microsoft SQL Server\150\Setup Bootstrap\Log'
+            $resumen = Get-Item -LiteralPath (Join-Path $logs 'Summary.txt') -ErrorAction SilentlyContinue |
+                Where-Object LastWriteTimeUtc -ge $inicioSQL
+            $sesion = Get-ChildItem -LiteralPath $logs -Directory -ErrorAction SilentlyContinue |
+                Where-Object Name -match '^\d{8}_\d{6}$' | Sort-Object Name -Descending | Select-Object -First 1
+            $detalle = if ($sesion) {
+                Get-Item -LiteralPath (Join-Path $sesion.FullName 'Detail.txt') -ErrorAction SilentlyContinue |
+                    Where-Object LastWriteTimeUtc -ge $inicioSQL
+            }
+            $temporal = Get-ChildItem -LiteralPath $env:TEMP -File -Filter 'sqlsetup*.log' -ErrorAction SilentlyContinue |
+                Where-Object LastWriteTimeUtc -ge $inicioSQL | Sort-Object LastWriteTimeUtc -Descending | Select-Object -First 1
+            $copias = foreach ($log in $resumen,$detalle,$temporal) {
+                if ($log) {
+                    $destino = Join-Path $Directorio ('SQL-' + $log.Name)
+                    try { Copy-Item -LiteralPath $log.FullName -Destination $destino; $destino } catch { $log.FullName }
+                }
+            }
+            $motivo = if ($resumen) {
+                $linea = Select-String -LiteralPath $resumen.FullName -Pattern '^\s*(Exit message|Mensaje de salida|Error description|Descripción del error)\s*:\s*(.+)' -ErrorAction SilentlyContinue | Select-Object -First 1
+                if ($linea) { $linea.Matches[0].Groups[2].Value.Trim() }
+            }
+            if ($copias) { return "$motivo Registros: $($copias -join ', ')." }
+            return "SQL no dejó un registro nuevo. Revise $logs."
+        }
+
         function Instalar-SQL {
             switch (Estado-Instancia) {
                 'Instalada' { Anotar $tarea 'OK' 'SQL Express 2019 ya ocupa la instancia predeterminada.'; return }
@@ -326,16 +387,23 @@
             Avance 'Descargando el medio de SQL Express 2019'
             $descargador = Obtener-Medio 'SQL2019-SSEI-Expr.exe' '37CC32717ABA3B6633071EC176C6728E05570CFA5CF4C67F54421A0A2B4493C2' 'https://go.microsoft.com/fwlink/?linkid=866658'
             $media = (New-Item -ItemType Directory -Path (Join-Path $staging 'SQLMedia')).FullName
-            Revisar-Codigo (Ejecutar $descargador ('/ACTION=Download /MEDIATYPE=Core /MEDIAPATH="{0}" /QUIET' -f $media))
-            $paquetes = @(Get-ChildItem -LiteralPath $media -Recurse -File -Filter 'SQLEXPR_x64_*.exe')
+            Revisar-Codigo (Ejecutar $descargador ('/ACTION=Download /MEDIATYPE=Core /LANGUAGE=en-US /MEDIAPATH="{0}" /QUIET' -f $media))
+            $paquetes = @(Get-ChildItem -LiteralPath $media -Recurse -File -Filter 'SQLEXPR_x64_ENU.exe')
             if ($paquetes.Count -ne 1) { throw 'Falta el medio Core x64 de SQL Express 2019.' }
             Validar-Microsoft $paquetes[0].FullName
+            Avance 'Extrayendo el medio en inglés de Microsoft'
             $extraido = Join-Path $media 'Core'
             Revisar-Codigo (Ejecutar $paquetes[0].FullName ('/q /x:"{0}"' -f $extraido))
             $setup = Join-Path $extraido 'setup.exe'
             Validar-Microsoft $setup
             Avance 'Instalando el motor en MSSQLSERVER'
-            Revisar-Codigo (Ejecutar $setup '/Q /ACTION=Install /FEATURES=SQLENGINE /INSTANCENAME=MSSQLSERVER /ADDCURRENTUSERASSQLADMIN=True /IACCEPTSQLSERVERLICENSETERMS')
+            $inicioSQL = [datetime]::UtcNow
+            $codigo = Ejecutar $setup '/Q /ENU /ACTION=Install /FEATURES=SQLENGINE /INSTANCENAME=MSSQLSERVER /ADDCURRENTUSERASSQLADMIN=True /IACCEPTSQLSERVERLICENSETERMS'
+            if ($codigo -notin 0,3010,1641) {
+                $diagnostico = Diagnostico-SQL $inicioSQL
+                throw ('SQL Setup devolvió {0} (0x{0:X8}). {1}' -f [int]$codigo,$diagnostico)
+            }
+            Revisar-Codigo $codigo
             if (!$paso.Reinicio -and (Estado-Instancia) -ne 'Instalada') { throw 'No se pudo confirmar SQL Express 2019 en MSSQLSERVER.' }
             Anotar $tarea 'OK' 'Instalacion de la instancia predeterminada finalizada.'
         }
@@ -361,17 +429,30 @@
             }
         }
 
-        function Instalar-Local($archivo,$huella,$argumentos,[switch]$MSI,[switch]$SAP) {
-            Avance 'Verificando el instalador'
-            $ruta = Obtener-Medio $archivo $huella
-            Avance 'Instalando'
-            if ($MSI) {
-                $argsMSI = '/i "{0}" /qn /norestart /L*v "{1}"' -f $ruta,(Join-Path $Directorio 'PCTriage.log')
-                $codigo = Ejecutar (Join-Path $env:windir 'System32\msiexec.exe') $argsMSI
-            } else { $codigo = Ejecutar $ruta $argumentos }
-            Revisar-Codigo $codigo -SAP:$SAP
-            if (!$paso.Reinicio -and !(Verificar-Local)) { throw "El instalador termino pero no se pudo confirmar $tarea en Windows." }
-            Anotar $tarea 'OK' 'Instalacion finalizada.'
+        function Instalar-Local($archivo,$huella,$argumentos,[switch]$MSI,[switch]$SAP,[switch]$Nube) {
+            try {
+                if ($Nube) {
+                    if ($MSI -and (Verificar-Local)) { Anotar $tarea 'OK' 'Ya instalado.'; return }
+                    Avance 'Descargando desde GitHub'
+                    $ruta = Descargar-Privado $archivo $huella
+                } else {
+                    Avance 'Verificando el instalador'
+                    $ruta = Obtener-Medio $archivo $huella
+                }
+                Avance 'Instalando'
+                if ($MSI) {
+                    $argsMSI = '/i "{0}" /qn /norestart /L*v "{1}"' -f $ruta,(Join-Path $Directorio 'PCTriage.log')
+                    $codigo = Ejecutar (Join-Path $env:windir 'System32\msiexec.exe') $argsMSI
+                } else { $codigo = Ejecutar $ruta $argumentos }
+                Revisar-Codigo $codigo -SAP:$SAP
+                if (!$paso.Reinicio -and !(Verificar-Local)) { throw "El instalador termino pero no se pudo confirmar $tarea en Windows." }
+                Anotar $tarea 'OK' 'Instalacion finalizada.'
+            } finally {
+                if ($Nube) {
+                    $copia = Join-Path $staging $archivo
+                    if (Test-Path -LiteralPath $copia -PathType Leaf) { Remove-Item -LiteralPath $copia -Force }
+                }
+            }
         }
 
         $carpetaMedios = Get-Content -LiteralPath (Join-Path $Directorio 'origen.txt') -Encoding UTF8 -ErrorAction SilentlyContinue
@@ -394,11 +475,10 @@
             $tareas['SQL Express 2019'] = { Instalar-SQL }
             $tareas['Java'] = { Instalar-WinGet 'Oracle.JavaRuntimeEnvironment' '--architecture x86 --scope machine' }
             $tareas['PCTriage'] = {
-                if (Producto-Registrado 'PCTriage') { Anotar $tarea 'OK' 'Ya instalado.' }
-                else { Instalar-Local 'PCTriage.msi' 'E6A467F87952992424185B5EEB8D28E34E9591405220E298346D372AC795900F' '' -MSI }
+                Instalar-Local 'PCTriage.msi' 'E6A467F87952992424185B5EEB8D28E34E9591405220E298346D372AC795900F' '' -MSI -Nube
             }
-            $tareas['SAP GUI'] = { Instalar-Local 'SAPGUI_800_6-80006341 Aplicación.exe' '0EE74AC88428DB86EA433E329AC17493AC1645A54624F9BD2672DF7B004171DF' '/silent /product="SAPGUI"' -SAP }
-            $tareas['SAP Secure Login Client'] = { Instalar-Local 'SAPSetupSLC02_4-80001954 1 Complemento.exe' '484147BB5BB769C47E9F4BE549113C1431554E1D394B989DF47D59EC2DD44159' '/silent /product="SLC"' -SAP }
+            $tareas['SAP GUI'] = { Instalar-Local 'SAPGUI_800_6-80006341.Aplicacion.exe' '0EE74AC88428DB86EA433E329AC17493AC1645A54624F9BD2672DF7B004171DF' '/silent /product="SAPGUI"' -SAP -Nube }
+            $tareas['SAP Secure Login Client'] = { Instalar-Local 'SAPSetupSLC02_4-80001954.1.Complemento.exe' '484147BB5BB769C47E9F4BE549113C1431554E1D394B989DF47D59EC2DD44159' '/silent /product="SLC"' -SAP -Nube }
             $tareas['Python 3.15.2'] = {
                 $archivo = 'python-3.15.2-amd64 PYTHON.exe'
                 if (Producto-Registrado 'Python 3.15.2 (64-bit)') { Anotar $tarea 'OK' 'Ya instalado.' }
@@ -479,7 +559,18 @@
         $registro = Join-Path $directorio 'resultado.txt'
         Set-Content -LiteralPath $registro -Value "AsistentePC v$version. Seleccion: $($seleccion -join ', '). Inicio: $(Get-Date -Format s)" -Encoding UTF8
         $motor = Join-Path $env:windir 'System32\WindowsPowerShell\v1.0\powershell.exe'
-        $p = Start-Process $motor -ArgumentList ('-NoProfile -NonInteractive -ExecutionPolicy RemoteSigned -File "{0}"' -f $trabajo) -PassThru -WindowStyle Hidden -RedirectStandardError (Join-Path $directorio 'motor-error.txt')
+        $tokenAnterior = $env:ASISTENTEPC_MEDIOS_TOKEN
+        try {
+            if ($seleccion -contains 'PCTriage' -or $seleccion -contains 'SAP GUI') {
+                if ($ui.TokenMedios.Password.Length) { $env:ASISTENTEPC_MEDIOS_TOKEN = $ui.TokenMedios.Password.Trim() }
+            } else {
+                [Environment]::SetEnvironmentVariable('ASISTENTEPC_MEDIOS_TOKEN', $null, 'Process')
+            }
+            $p = Start-Process $motor -ArgumentList ('-NoProfile -NonInteractive -ExecutionPolicy RemoteSigned -File "{0}"' -f $trabajo) -PassThru -WindowStyle Hidden -RedirectStandardError (Join-Path $directorio 'motor-error.txt')
+        } finally {
+            [Environment]::SetEnvironmentVariable('ASISTENTEPC_MEDIOS_TOKEN', $tokenAnterior, 'Process')
+            $ui.TokenMedios.Clear()
+        }
         return @{Proceso=$p; Registro=$registro}
     }
 
@@ -532,6 +623,11 @@
     <TextBlock Name="Descripcion" Margin="0,4,0,15" Foreground="#425C6D" FontSize="14" TextWrapping="Wrap" Text="Selecciona los programas y pulsa Instalar."/>
     <StackPanel Name="Planes">
      <UniformGrid Name="Opciones" Columns="6"/>
+     <StackPanel Name="AccesoMedios" Margin="4,8,4,0" Visibility="Collapsed">
+      <TextBlock Text="Acceso a PCTriage y SAP · Token de lectura de GitHub" FontWeight="SemiBold" TextWrapping="Wrap"/>
+      <PasswordBox Name="TokenMedios" Margin="0,4,0,0" Padding="5" MaxWidth="420" HorizontalAlignment="Stretch" AutomationProperties.Name="Token de lectura de GitHub"/>
+      <TextBlock Foreground="#425C6D" TextWrapping="Wrap" Text="Usa un token con acceso de lectura al repositorio AsistentePC-medios. Si ya configuraste ASISTENTEPC_MEDIOS_TOKEN, deja el campo vacío."/>
+     </StackPanel>
      <DockPanel Margin="4,21,4,0">
       <Button DockPanel.Dock="Right" Name="Instalar" Background="#C5EBDE" HorizontalContentAlignment="Center" MinWidth="132" Content="Instalar" IsEnabled="False"/>
       <Button Name="Medios" DockPanel.Dock="Left" Content="Carpeta de instaladores…" Margin="0,0,12,0" Visibility="Collapsed"/>
@@ -552,7 +648,7 @@
     $ventana = [Windows.Markup.XamlReader]::Load([Xml.XmlNodeReader]::new($vista))
     $ventana.Title = "AsistentePC v$version"
     $ui = @{}
-    foreach ($nombre in 'Titulo','Descripcion','Planes','Opciones','Instalar','Medios','Cantidad','Tareas','Tiempo','Nota','Informe','Volver') {
+    foreach ($nombre in 'Titulo','Descripcion','Planes','Opciones','Instalar','Medios','AccesoMedios','TokenMedios','Cantidad','Tareas','Tiempo','Nota','Informe','Volver') {
         $ui[$nombre] = $ventana.FindName($nombre)
     }
     $menu = @{Titulo=$ui.Titulo.Text; Descripcion=$ui.Descripcion.Text; Altura=$ventana.Height}
@@ -651,7 +747,10 @@
     function Actualizar-Seleccion {
         $cantidad = @($ui.Opciones.Children | Where-Object IsChecked).Count
         $ui.Cantidad.Text = if ($cantidad -eq 1) { '1 seleccionado' } else { "$cantidad seleccionados" }
-        $local = @($ui.Opciones.Children | Where-Object { $_.IsChecked -and $_.Tag -in 'PCTriage','SAP Logon','SQL','Python 3.15.2','Power BI Desktop' })
+        $nube = @($ui.Opciones.Children | Where-Object { $_.IsChecked -and $_.Tag -in 'PCTriage','SAP Logon' })
+        $ui.AccesoMedios.Visibility = if ($nube.Count) { 'Visible' } else { 'Collapsed' }
+        if (!$nube.Count) { $ui.TokenMedios.Clear() }
+        $local = @($ui.Opciones.Children | Where-Object { $_.IsChecked -and $_.Tag -in 'SQL','Python 3.15.2','Power BI Desktop' })
         $ui.Medios.Visibility = if ($local.Count) { 'Visible' } else { 'Collapsed' }
         $ui.Instalar.IsEnabled = $cantidad -gt 0
     }
