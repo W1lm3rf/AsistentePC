@@ -1,5 +1,10 @@
 # Historial de ZeroStart
 
+## 1.2.3 · 4 de diciembre de 2026
+
+- HPIA descarga y extrae los paquetes en carpetas locales de cada ejecución. Los inicios se distribuyen en una ventana de 20 segundos. Los controladores o aplicaciones consecutivos de una misma categoría se envían a HP en grupos de hasta cuatro. BIOS, firmware y accesorios se procesan individualmente.
+- Durante una operación de HP se muestra el tiempo de espera por etapa. El informe se vuelve a leer solo cuando cambia o el proceso termina. Los registros técnicos de HP quedan junto al informe de esa ejecución.
+
 ## 1.2.2 · 4 de diciembre de 2026
 
 - La opción «Actualizaciones HP y Windows Update» incluye BIOS, firmware, controladores, software y accesorios recomendados por HP. El progreso cuenta paquetes únicos y el informe distingue los que requieren intervención o reinicio.
