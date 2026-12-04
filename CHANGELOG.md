@@ -1,5 +1,9 @@
 # Historial de ZeroStart
 
+## 1.2.4 · 4 de diciembre de 2026
+
+- Al volver a abrir ZeroStart se recupera el mantenimiento activo del equipo con su selección y su informe. Dos ventanas coordinan el inicio para evitar instalaciones duplicadas. El bloqueo de ejecución reintenta conflictos transitorios y comunica el código de Windows si persisten.
+
 ## 1.2.3 · 4 de diciembre de 2026
 
 - HPIA descarga y extrae los paquetes en carpetas locales de cada ejecución. Los inicios se distribuyen en una ventana de 20 segundos. Los controladores o aplicaciones consecutivos de una misma categoría se envían a HP en grupos de hasta cuatro. BIOS, firmware y accesorios se procesan individualmente.
