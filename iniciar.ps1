@@ -2,9 +2,9 @@
     $aplicacion = {
     $ErrorActionPreference = 'Stop'
 
-    $version = '1.2.1'
+    $version = '1.2.2'
     $catalogo = [ordered]@{
-        'Controladores HP y Windows Update' = @('HP Image Assistant','Windows Update')
+        'Actualizaciones HP y Windows Update' = @('HP Image Assistant','Windows Update')
         'WHO Anthro y AnthroPlus' = @('WHO Anthro','WHO AnthroPlus')
         'Office' = @('Office')
         'Webex' = @('Webex')
@@ -90,53 +90,72 @@
                 }
                 Move-Item -LiteralPath $extraido -Destination $destino
             }
-            Avance 'Buscando controladores aplicables'
             $informes = Join-Path $Directorio 'InformesHP'
-            $null = New-Item -ItemType Directory -Path $informes
-            $opciones = '/Operation:Analyze /Category:Drivers /Selection:All /Silent /IgnoreGenericOsError'
-            $codigo = Ejecutar $hp ("$opciones /Action:List " + ('/ReportFolder:"{0}"' -f $informes))
-            $codigo = Codigo-HP $codigo $informes
-            if ($codigo -eq 4096) { Anotar $tarea 'NO APLICA' 'Plataforma no admitida por HP.'; return }
-            if ($codigo -eq 256) { $conteo.Total = 0; return }
-            if ($codigo -ne 0) { throw "Analisis HP: codigo $codigo. Consulte $informes." }
+            $opciones = '/Operation:Analyze /Selection:All /InstallType:All /Silent /IgnoreGenericOsError'
             $paquetes = [ordered]@{}
-            $reporteValido = $false
-            foreach ($archivo in Get-ChildItem -LiteralPath $informes -Filter '*.xml' -File) {
-                [xml]$xml = Get-Content -LiteralPath $archivo.FullName -Raw
-                if (!$xml.SelectSingleNode('/*[local-name()="HPIA"]')) { continue }
-                if ($null -eq $xml.HPIA.Recommendations) { continue }
-                $reporteValido = $true
-                foreach ($rec in $xml.HPIA.Recommendations.Drivers.Recommendation) {
-                    $soluciones = @($rec.Solution.Softpaq | Where-Object { $_ })
-                    if (!$soluciones.Count) { throw 'HP emitio una recomendacion sin paquete identificable.' }
-                    foreach ($sp in $soluciones) {
-                        if ([string]$sp.Id -notmatch '^(?:sp)?(\d+)$') { throw 'Identificador de SoftPaq no reconocido.' }
-                        $paquetes[$Matches[1]] = $true
+            foreach ($grupo in 'All','Accessories') {
+                $inventario = (New-Item -ItemType Directory -Path (Join-Path $informes $grupo) -Force).FullName
+                if ($grupo -eq 'All') { Avance 'Buscando BIOS, firmware, controladores y aplicaciones de HP' }
+                else { Avance 'Buscando actualizaciones de accesorios HP' }
+                try {
+                    $codigo = Ejecutar $hp ("$opciones /Category:$grupo /Action:List " + ('/ReportFolder:"{0}"' -f $inventario))
+                    $codigo = Codigo-HP $codigo $inventario
+                    if ($codigo -eq 4096 -and $grupo -eq 'All') { Anotar $tarea 'NO APLICA' 'Plataforma no admitida por HP.'; return }
+                    if ($codigo -in 256,257) { continue }
+                    if ($codigo -ne 0) { throw "Analisis HP ($grupo): codigo $codigo. Consulte $inventario." }
+                    $reporteValido = $false
+                    foreach ($archivo in Get-ChildItem -LiteralPath $inventario -Filter '*.xml' -File) {
+                        $xml = [xml]::new()
+                        $xml.Load($archivo.FullName)
+                        $raiz = $xml.SelectSingleNode('/*[local-name()="HPIA"]/*[local-name()="Recommendations"]')
+                        if (!$raiz) { continue }
+                        $reporteValido = $true
+                        foreach ($rec in $raiz.SelectNodes('.//*[local-name()="Recommendation"]')) {
+                            $categoria = $rec.ParentNode.LocalName
+                            $grupoPaquete = if ($categoria -match '^Accessor') { 'Accessories' } else { $grupo }
+                            $soluciones = @($rec.Solution.Softpaq | Where-Object { $_ })
+                            if (!$soluciones.Count) {
+                                Anotar $tarea 'PENDIENTE' "$categoria - recomendación sin paquete instalable. Consulte $($archivo.FullName)."
+                            }
+                            foreach ($sp in $soluciones) {
+                                if ([string]$sp.Id -notmatch '^(?:sp)?(\d+)$') {
+                                    Anotar $tarea 'PENDIENTE' "$categoria - identificador de paquete no reconocible. Consulte $($archivo.FullName)."
+                                    continue
+                                }
+                                $id = $Matches[1]
+                                if (!$paquetes.Contains($id)) {
+                                    $paquetes[$id] = @{Grupo=$grupoPaquete; Categoria=$categoria}
+                                }
+                            }
+                        }
                     }
-                }
+                    if (!$reporteValido) { throw "Inventario HP ilegible. Consulte $inventario." }
+                } catch { Anotar $tarea 'ERROR' $_.Exception.Message }
             }
-            if (!$reporteValido) { throw "HP no genero un inventario de recomendaciones legible. Consulte $informes." }
             $conteo.Total = $paquetes.Count
             foreach ($id in $paquetes.Keys) {
-                Progreso-Paquetes "Procesando sp$id"
+                $grupo = $paquetes[$id].Grupo
+                $etiqueta = "$($paquetes[$id].Categoria) - sp$id"
+                Progreso-Paquetes "Procesando $etiqueta"
                 $carpeta = Join-Path $informes "sp$id"
                 $null = New-Item -ItemType Directory -Path $carpeta
                 $lista = Join-Path $carpeta 'paquete.txt'
                 Set-Content -LiteralPath $lista -Value $id -Encoding ASCII
                 try {
                     $argsHP = '/SPList:"{0}" /ReportFolder:"{1}"' -f $lista,$carpeta
-                    $codigo = Ejecutar $hp "$opciones /Action:Install $argsHP"
+                    $codigo = Ejecutar $hp "$opciones /Category:$grupo /Action:Install $argsHP"
                     $codigo = Codigo-HP $codigo $carpeta
                     switch ($codigo) {
-                        0    { Anotar $tarea 'OK' "sp$id procesado." }
-                        3010 { $estado.Reinicio = $true; Anotar $tarea 'OK' "sp$id requiere reinicio." }
-                        3011 { Anotar $tarea 'PENDIENTE' "sp$id requiere instalacion manual." }
-                        256  { Anotar $tarea 'OK' "sp$id ya no requiere actualizacion." }
+                        0    { Anotar $tarea 'OK' "$etiqueta procesado." }
+                        3010 { $estado.Reinicio = $true; Anotar $tarea 'OK' "$etiqueta requiere reinicio." }
+                        3011 { Anotar $tarea 'PENDIENTE' "$etiqueta requiere instalacion manual. Consulte $carpeta." }
+                        257  { Anotar $tarea 'PENDIENTE' "$etiqueta no fue seleccionado por HP. Consulte $carpeta." }
+                        256  { Anotar $tarea 'OK' "$etiqueta ya no requiere actualizacion." }
                         default { throw "Codigo HP $codigo. Consulte $carpeta." }
                     }
-                } catch { Anotar $tarea 'ERROR' "sp$id - $($_.Exception.Message)" }
+                } catch { Anotar $tarea 'ERROR' "$etiqueta - $($_.Exception.Message)" }
                 $conteo.Procesados++
-                Progreso-Paquetes "sp$id revisado"
+                Progreso-Paquetes "$etiqueta revisado"
             }
         }
 
