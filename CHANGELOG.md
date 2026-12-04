@@ -1,5 +1,9 @@
 # Historial de ZeroStart
 
+## 1.2.2 · 4 de diciembre de 2026
+
+- La opción «Actualizaciones HP y Windows Update» incluye BIOS, firmware, controladores, software y accesorios recomendados por HP. El progreso cuenta paquetes únicos y el informe distingue los que requieren intervención o reinicio.
+
 ## 1.2.1 · 4 de diciembre de 2026
 
 - Nueva identidad ZeroStart · Edición Forja, con tarjetas oscuras y acentos verde esmeralda en la selección y el progreso.
