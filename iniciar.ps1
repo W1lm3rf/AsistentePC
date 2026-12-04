@@ -2,7 +2,7 @@
     $aplicacion = {
     $ErrorActionPreference = 'Stop'
 
-    $version = '1.2.0'
+    $version = '1.2.1'
     $catalogo = [ordered]@{
         'Controladores HP y Windows Update' = @('HP Image Assistant','Windows Update')
         'WHO Anthro y AnthroPlus' = @('WHO Anthro','WHO AnthroPlus')
@@ -274,7 +274,7 @@
                 throw "No se pudo descargar $archivo desde la publicación privada v1. Compruebe la conexión y la disponibilidad del archivo."
             }
             Avance 'Verificando la descarga'
-            if ((Get-FileHash -LiteralPath $ruta -Algorithm SHA256).Hash -ne $huella) { throw "La huella de $archivo no coincide con la versión publicada para AsistentePC." }
+            if ((Get-FileHash -LiteralPath $ruta -Algorithm SHA256).Hash -ne $huella) { throw "La huella de $archivo no coincide con la versión publicada para ZeroStart." }
             return $ruta
         }
 
@@ -517,7 +517,7 @@
             }
             try { if ((New-Object -ComObject Microsoft.Update.SystemInfo).RebootRequired) { $estado.Reinicio = $true } }
             catch { Anotar 'Reinicio' 'PENDIENTE' 'Compruebe en Windows Update si hay un reinicio pendiente.' }
-        } catch { Anotar 'AsistentePC' 'ERROR' $_.Exception.Message }
+        } catch { Anotar 'ZeroStart' 'ERROR' $_.Exception.Message }
         finally {
             if ($bloqueo) {
                 $bloqueo.Dispose()
@@ -557,7 +557,7 @@
         Set-Content -LiteralPath (Join-Path $directorio 'origen.txt') -Value $ui.Medios.Tag -Encoding UTF8
         Set-Content -LiteralPath $trabajo -Value $contenido -Encoding UTF8
         $registro = Join-Path $directorio 'resultado.txt'
-        Set-Content -LiteralPath $registro -Value "AsistentePC v$version. Seleccion: $($seleccion -join ', '). Inicio: $(Get-Date -Format s)" -Encoding UTF8
+        Set-Content -LiteralPath $registro -Value "ZeroStart v$version · Edición Forja. Seleccion: $($seleccion -join ', '). Inicio: $(Get-Date -Format s)" -Encoding UTF8
         $motor = Join-Path $env:windir 'System32\WindowsPowerShell\v1.0\powershell.exe'
         $tokenAnterior = $env:ASISTENTEPC_MEDIOS_TOKEN
         try {
@@ -576,62 +576,62 @@
 
     [xml]$vista = @'
 <Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
- Title="AsistentePC" Width="1030" Height="532" MinWidth="420" MinHeight="350" WindowStartupLocation="CenterScreen"
- Background="#F4F7FA" FontFamily="Segoe UI" Foreground="#172D41" UseLayoutRounding="True">
+ Title="ZeroStart" Width="1030" Height="532" MinWidth="420" MinHeight="350" WindowStartupLocation="CenterScreen"
+ Background="#14151D" FontFamily="Segoe UI" Foreground="#F3F5F7" UseLayoutRounding="True">
  <Window.Resources>
-  <Style TargetType="CheckBox">
+  <Style TargetType="CheckBox"><Setter Property="Foreground" Value="#F3F5F7"/>
    <Setter Property="Margin" Value="4"/><Setter Property="MinHeight" Value="91"/><Setter Property="Cursor" Value="Hand"/>
    <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="CheckBox">
-    <Border x:Name="Card" BorderBrush="#C6D4DB" BorderThickness="2" Background="White" CornerRadius="8" Padding="10,7">
-     <StackPanel><Border x:Name="Mark" HorizontalAlignment="Right" Width="18" Height="18" CornerRadius="3" BorderThickness="1" BorderBrush="#657B84"><TextBlock x:Name="Tick" Text="✓" Visibility="Hidden" HorizontalAlignment="Center" Foreground="White"/></Border>
+    <Border x:Name="Card" BorderBrush="#515564" BorderThickness="2" Background="#242733" CornerRadius="8" Padding="10,7">
+     <StackPanel><Border x:Name="Mark" HorizontalAlignment="Right" Width="18" Height="18" CornerRadius="3" BorderThickness="1" BorderBrush="#89919F"><TextBlock x:Name="Tick" Text="✓" Visibility="Hidden" HorizontalAlignment="Center" Foreground="#102922"/></Border>
       <ContentPresenter Margin="0,4,0,2"/></StackPanel>
     </Border>
     <ControlTemplate.Triggers>
-     <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Card" Property="BorderBrush" Value="#539789"/></Trigger>
-     <Trigger Property="IsChecked" Value="True"><Setter TargetName="Card" Property="Background" Value="#E1F4EB"/><Setter TargetName="Card" Property="BorderBrush" Value="#167E65"/><Setter TargetName="Mark" Property="Background" Value="#167E65"/><Setter TargetName="Tick" Property="Visibility" Value="Visible"/></Trigger>
-     <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="Card" Property="BorderBrush" Value="#2457A0"/></Trigger>
+     <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Card" Property="BorderBrush" Value="#6DAD9E"/></Trigger>
+     <Trigger Property="IsChecked" Value="True"><Setter TargetName="Card" Property="Background" Value="#203638"/><Setter TargetName="Card" Property="BorderBrush" Value="#41C69B"/><Setter TargetName="Mark" Property="Background" Value="#41C69B"/><Setter TargetName="Tick" Property="Visibility" Value="Visible"/></Trigger>
+     <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="Card" Property="BorderBrush" Value="#9DE6FF"/></Trigger>
     </ControlTemplate.Triggers>
    </ControlTemplate></Setter.Value></Setter>
   </Style>
   <Style TargetType="Button">
-   <Setter Property="Cursor" Value="Hand"/><Setter Property="Background" Value="White"/>
-   <Setter Property="Foreground" Value="#172D41"/><Setter Property="Padding" Value="18,12"/>
+   <Setter Property="Cursor" Value="Hand"/><Setter Property="Background" Value="#292D39"/>
+   <Setter Property="Foreground" Value="#F3F5F7"/><Setter Property="Padding" Value="18,12"/>
    <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
    <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="Button">
-    <Border Name="Box" Background="{TemplateBinding Background}" Padding="{TemplateBinding Padding}" BorderBrush="#CFDCE3" BorderThickness="2" CornerRadius="9">
+    <Border Name="Box" Background="{TemplateBinding Background}" Padding="{TemplateBinding Padding}" BorderBrush="#535B69" BorderThickness="2" CornerRadius="9">
      <ContentPresenter VerticalAlignment="Center" HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}" RecognizesAccessKey="True"/>
     </Border>
     <ControlTemplate.Triggers>
      <Trigger Property="IsEnabled" Value="False"><Setter TargetName="Box" Property="Opacity" Value=".45"/></Trigger>
-     <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Box" Property="BorderBrush" Value="#078879"/></Trigger>
-     <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="Box" Property="BorderBrush" Value="#007C73"/></Trigger>
+     <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Box" Property="BorderBrush" Value="#54CBA7"/></Trigger>
+     <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="Box" Property="BorderBrush" Value="#9DE6FF"/></Trigger>
      <Trigger Property="IsPressed" Value="True"><Setter TargetName="Box" Property="Opacity" Value="0.78"/></Trigger>
     </ControlTemplate.Triggers>
    </ControlTemplate></Setter.Value></Setter>
   </Style>
  </Window.Resources>
  <DockPanel>
-  <Border DockPanel.Dock="Top" Padding="26,17" Background="#143546">
-   <DockPanel><TextBlock DockPanel.Dock="Right" Name="Tiempo" Foreground="#B9E9DF" VerticalAlignment="Center"/>
-    <StackPanel Orientation="Horizontal"><TextBlock FontSize="21" Foreground="#53D2B8" FontWeight="Bold" Text="&gt;_  "/>
-     <TextBlock FontSize="21" Foreground="White" FontWeight="SemiBold" Text="AsistentePC"/></StackPanel>
+  <Border DockPanel.Dock="Top" Padding="26,17" Background="#192A29">
+   <DockPanel><TextBlock DockPanel.Dock="Right" Name="Tiempo" Foreground="#A6D6C9" VerticalAlignment="Center"/>
+    <StackPanel Orientation="Horizontal"><TextBlock FontSize="21" Foreground="#47CDA3" FontWeight="Bold" Text="⏻  "/>
+     <TextBlock FontSize="21" Foreground="White" FontWeight="SemiBold" Text="ZeroStart"/><TextBlock Name="Edicion" Margin="8,0,0,0" FontSize="17" Foreground="#B6C8C4" VerticalAlignment="Center"/></StackPanel>
    </DockPanel>
   </Border>
   <ScrollViewer VerticalScrollBarVisibility="Auto">
    <StackPanel Margin="26,20,26,18">
     <TextBlock Name="Titulo" FontSize="27" FontWeight="SemiBold" TextWrapping="Wrap" Text="¿Qué quieres instalar o actualizar?"/>
-    <TextBlock Name="Descripcion" Margin="0,4,0,15" Foreground="#425C6D" FontSize="14" TextWrapping="Wrap" Text="Selecciona los programas y pulsa Instalar."/>
+    <TextBlock Name="Descripcion" Margin="0,4,0,15" Foreground="#BAC3D1" FontSize="14" TextWrapping="Wrap" Text="Selecciona los programas y pulsa Instalar."/>
     <StackPanel Name="Planes">
      <UniformGrid Name="Opciones" Columns="6"/>
      <StackPanel Name="AccesoMedios" Margin="4,8,4,0" Visibility="Collapsed">
       <TextBlock Text="Acceso a PCTriage y SAP · Token de lectura de GitHub" FontWeight="SemiBold" TextWrapping="Wrap"/>
-      <PasswordBox Name="TokenMedios" Margin="0,4,0,0" Padding="5" MaxWidth="420" HorizontalAlignment="Stretch" AutomationProperties.Name="Token de lectura de GitHub"/>
-      <TextBlock Foreground="#425C6D" TextWrapping="Wrap" Text="Usa un token con acceso de lectura al repositorio AsistentePC-medios. Si ya configuraste ASISTENTEPC_MEDIOS_TOKEN, deja el campo vacío."/>
+      <PasswordBox Background="#242733" Foreground="#F3F5F7" CaretBrush="#58D6AC" BorderBrush="#89919F" Name="TokenMedios" Margin="0,4,0,0" Padding="5" MaxWidth="420" HorizontalAlignment="Stretch" AutomationProperties.Name="Token de lectura de GitHub"/>
+      <TextBlock Foreground="#BAC3D1" TextWrapping="Wrap" Text="Usa un token con acceso de lectura al repositorio AsistentePC-medios. Si ya configuraste ASISTENTEPC_MEDIOS_TOKEN, deja el campo vacío."/>
      </StackPanel>
      <DockPanel Margin="4,21,4,0">
-      <Button DockPanel.Dock="Right" Name="Instalar" Background="#C5EBDE" HorizontalContentAlignment="Center" MinWidth="132" Content="Instalar" IsEnabled="False"/>
+      <Button DockPanel.Dock="Right" Name="Instalar" Background="#116B55" HorizontalContentAlignment="Center" MinWidth="132" Content="Instalar" IsEnabled="False"/>
       <Button Name="Medios" DockPanel.Dock="Left" Content="Carpeta de instaladores…" Margin="0,0,12,0" Visibility="Collapsed"/>
-      <TextBlock Name="Cantidad" Text="0 seleccionados" VerticalAlignment="Center" Foreground="#425C6D"/>
+      <TextBlock Name="Cantidad" Text="0 seleccionados" VerticalAlignment="Center" Foreground="#BAC3D1"/>
      </DockPanel>
     </StackPanel>
     <StackPanel Name="Tareas"/>
@@ -646,7 +646,8 @@
 </Window>
 '@
     $ventana = [Windows.Markup.XamlReader]::Load([Xml.XmlNodeReader]::new($vista))
-    $ventana.Title = "AsistentePC v$version"
+    $ventana.Title = "ZeroStart v$version · Edición Forja"
+    $ventana.FindName('Edicion').Text = "v$version · Edición Forja"
     $ui = @{}
     foreach ($nombre in 'Titulo','Descripcion','Planes','Opciones','Instalar','Medios','AccesoMedios','TokenMedios','Cantidad','Tareas','Tiempo','Nota','Informe','Volver') {
         $ui[$nombre] = $ventana.FindName($nombre)
@@ -667,12 +668,12 @@
         $detalle = [Windows.Controls.TextBlock]::new()
         $detalle.TextWrapping = 'Wrap'
         $detalle.Text = 'En espera'
-        $detalle.Foreground = '#455D70'
+        $detalle.Foreground = '#C3CAD6'
         $barra = [Windows.Controls.ProgressBar]::new()
         $barra.Height = 4
         $barra.Margin = '0,5,0,0'
-        $barra.Foreground = '#087F70'
-        $barra.Background = '#D8E3E8'
+        $barra.Foreground = '#35BA91'
+        $barra.Background = '#333945'
         foreach ($control in $etiqueta,$detalle,$barra) { $null = $panel.Children.Add($control) }
         $null = $ui.Tareas.Children.Add($panel)
         $filas[$nombre] = @{Detalle=$detalle; Barra=$barra; Aviso=''}
@@ -683,7 +684,7 @@
             $fila = $filas[$Matches[2]]
             $fila.Aviso = $Matches[3]
             $fila.Detalle.Text = "$($Matches[1]): $($fila.Aviso)"
-            $fila.Detalle.Foreground = '#98440E'
+            $fila.Detalle.Foreground = '#FFC28A'
         } elseif ($linea -match '^(.+?) -> (.+)$' -and $filas.ContainsKey($Matches[1])) {
             $fila = $filas[$Matches[1]]
             $detalle = $Matches[2]
@@ -777,7 +778,7 @@
             $sub.Text = $subtitulos[$nombre]
             $sub.TextWrapping = 'Wrap'
             $sub.FontSize = 11
-            $sub.Foreground = '#415B69'
+            $sub.Foreground = '#BFCAD7'
             $null = $panel.Children.Add($sub)
         }
         $casilla.Content = $panel
