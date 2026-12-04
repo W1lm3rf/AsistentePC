@@ -2,7 +2,7 @@
     $aplicacion = {
     $ErrorActionPreference = 'Stop'
 
-    $version = '1.2.2'
+    $version = '1.2.3'
     $catalogo = [ordered]@{
         'Actualizaciones HP y Windows Update' = @('HP Image Assistant','Windows Update')
         'WHO Anthro y AnthroPlus' = @('WHO Anthro','WHO AnthroPlus')
@@ -77,6 +77,11 @@
                 Anotar 'HP Image Assistant' 'NO APLICA' "Fabricante del equipo: $fabricante."
                 return
             }
+            $esperaHP = Get-Random -Minimum 0 -Maximum 21
+            if ($esperaHP) {
+                Avance "Inicio escalonado: esperando $esperaHP s antes de consultar HP"
+                Start-Sleep -Seconds $esperaHP
+            }
             Avance 'Preparando HP Image Assistant'
             $destino = Join-Path $base 'HPIA-5.3.7'
             $hp = Join-Path $destino 'HPImageAssistant.exe'
@@ -92,6 +97,9 @@
             }
             $informes = Join-Path $Directorio 'InformesHP'
             $opciones = '/Operation:Analyze /Selection:All /InstallType:All /Silent /IgnoreGenericOsError'
+            $descargasHP = (New-Item -ItemType Directory -Path (Join-Path $staging 'HP-Descargas')).FullName
+            $extraidosHP = (New-Item -ItemType Directory -Path (Join-Path $staging 'HP-Extraidos')).FullName
+            $opciones += ' /Debug /SoftPaqDownloadFolder:"{0}" /SoftPaqExtractFolder:"{1}"' -f $descargasHP,$extraidosHP
             $paquetes = [ordered]@{}
             foreach ($grupo in 'All','Accessories') {
                 $inventario = (New-Item -ItemType Directory -Path (Join-Path $informes $grupo) -Force).FullName
@@ -133,29 +141,40 @@
                 } catch { Anotar $tarea 'ERROR' $_.Exception.Message }
             }
             $conteo.Total = $paquetes.Count
-            foreach ($id in $paquetes.Keys) {
+            # Mantener el orden de HP. Agrupar solo controladores o software contiguos.
+            $ids = @($paquetes.Keys)
+            for ($i = 0; $i -lt $ids.Count;) {
+                $id = $ids[$i]
+                $categoria = $paquetes[$id].Categoria
                 $grupo = $paquetes[$id].Grupo
-                $etiqueta = "$($paquetes[$id].Categoria) - sp$id"
+                $lote = @($id)
+                $i++
+                while ($grupo -eq 'All' -and $i -lt $ids.Count -and $lote.Count -lt 4 -and $categoria -in 'Drivers','Software' -and
+                       $paquetes[$ids[$i]].Categoria -eq $categoria -and $paquetes[$ids[$i]].Grupo -eq $grupo) {
+                    $lote += $ids[$i]
+                    $i++
+                }
+                $etiqueta = "$categoria - sp$($lote -join ', sp')"
                 Progreso-Paquetes "Procesando $etiqueta"
                 $carpeta = Join-Path $informes "sp$id"
                 $null = New-Item -ItemType Directory -Path $carpeta
-                $lista = Join-Path $carpeta 'paquete.txt'
-                Set-Content -LiteralPath $lista -Value $id -Encoding ASCII
+                $lista = Join-Path $carpeta 'paquetes.txt'
+                Set-Content -LiteralPath $lista -Value $lote -Encoding ASCII
                 try {
                     $argsHP = '/SPList:"{0}" /ReportFolder:"{1}"' -f $lista,$carpeta
                     $codigo = Ejecutar $hp "$opciones /Category:$grupo /Action:Install $argsHP"
                     $codigo = Codigo-HP $codigo $carpeta
                     switch ($codigo) {
-                        0    { Anotar $tarea 'OK' "$etiqueta procesado." }
-                        3010 { $estado.Reinicio = $true; Anotar $tarea 'OK' "$etiqueta requiere reinicio." }
-                        3011 { Anotar $tarea 'PENDIENTE' "$etiqueta requiere instalacion manual. Consulte $carpeta." }
-                        257  { Anotar $tarea 'PENDIENTE' "$etiqueta no fue seleccionado por HP. Consulte $carpeta." }
-                        256  { Anotar $tarea 'OK' "$etiqueta ya no requiere actualizacion." }
-                        default { throw "Codigo HP $codigo. Consulte $carpeta." }
+                        0    { Anotar $tarea 'OK' "$etiqueta procesado por HP." }
+                        3010 { $estado.Reinicio = $true; Anotar $tarea 'OK' "$etiqueta procesado; HP solicita reiniciar." }
+                        3011 { Anotar $tarea 'PENDIENTE' "$etiqueta contiene una instalación manual. Consulte $carpeta." }
+                        257  { Anotar $tarea 'PENDIENTE' "HP no seleccionó paquetes de $etiqueta. Consulte $carpeta." }
+                        256  { Anotar $tarea 'OK' "Sin actualizaciones aplicables para $etiqueta." }
+                        default { throw "Código HP $codigo. Consulte $carpeta para ver el resultado de cada paquete." }
                     }
                 } catch { Anotar $tarea 'ERROR' "$etiqueta - $($_.Exception.Message)" }
-                $conteo.Procesados++
-                Progreso-Paquetes "$etiqueta revisado"
+                $conteo.Procesados += $lote.Count
+                Progreso-Paquetes "Fin del intento: $etiqueta"
             }
         }
 
@@ -673,7 +692,7 @@
     }
     $menu = @{Titulo=$ui.Titulo.Text; Descripcion=$ui.Descripcion.Text; Altura=$ventana.Height}
     $filas = @{}
-    $sesionUI = @{Trabajo=$null; Leidas=0; Reloj=$null; Resumen=''; Final=$false}
+    $sesionUI = @{Trabajo=$null; Leidas=0; Bytes=-1; EtapaHP=$null; Reloj=$null; Resumen=''; Final=$false}
     $timer = [Windows.Threading.DispatcherTimer]::new()
     $timer.Interval = [TimeSpan]::FromMilliseconds(650)
 
@@ -707,6 +726,10 @@
         } elseif ($linea -match '^(.+?) -> (.+)$' -and $filas.ContainsKey($Matches[1])) {
             $fila = $filas[$Matches[1]]
             $detalle = $Matches[2]
+            if ($Matches[1] -eq 'HP Image Assistant') {
+                $sesionUI.EtapaHP = @{Texto=$detalle; Desde=$sesionUI.Reloj.Elapsed}
+                if ($detalle -match '(Completado|Sin actualizaciones pendientes|Requiere atencion|Finalizado con errores|No aplica)$') { $sesionUI.EtapaHP = $null }
+            }
             $fila.Detalle.Text = $detalle
             $fila.Barra.IsIndeterminate = $false
             if ($detalle -match '^(\d+)/(\d+) procesados') {
@@ -726,11 +749,22 @@
         $trabajo = $sesionUI.Trabajo
         $ui.Tiempo.Text = $sesionUI.Reloj.Elapsed.ToString('hh\:mm\:ss')
         $salio = $trabajo.Proceso.HasExited
-        try { $lineas = @(Get-Content -LiteralPath $trabajo.Registro -Encoding UTF8 -ErrorAction Stop) }
-        catch [IO.IOException] { if (!$salio) { return }; $lineas = @() }
-        while ($sesionUI.Leidas -lt $lineas.Count) {
-            Mostrar-Linea $lineas[$sesionUI.Leidas]
-            $sesionUI.Leidas++
+        try {
+            $longitud = (Get-Item -LiteralPath $trabajo.Registro).Length
+            if ($salio -or $longitud -ne $sesionUI.Bytes) {
+                $lineas = @(Get-Content -LiteralPath $trabajo.Registro -Encoding UTF8)
+                while ($sesionUI.Leidas -lt $lineas.Count) {
+                    Mostrar-Linea $lineas[$sesionUI.Leidas]
+                    $sesionUI.Leidas++
+                }
+                $sesionUI.Bytes = $longitud
+            }
+        } catch [IO.IOException] { if (!$salio) { return } }
+        if ($sesionUI.EtapaHP -and !$salio) {
+            $transcurrido = $sesionUI.Reloj.Elapsed - $sesionUI.EtapaHP.Desde
+            if ($transcurrido.TotalSeconds -ge 10) {
+                $filas['HP Image Assistant'].Detalle.Text = '{0} · {1:hh\:mm\:ss} en esta etapa' -f $sesionUI.EtapaHP.Text,$transcurrido
+            }
         }
         if ($sesionUI.Final -or $salio) {
             $timer.Stop()
@@ -824,6 +858,8 @@
         if ($ui.Volver.Visibility -ne 'Visible') { return }
         $sesionUI.Trabajo.Proceso.Dispose()
         $sesionUI.Trabajo = $null
+        $sesionUI.Bytes = -1
+        $sesionUI.EtapaHP = $null
         $sesionUI.Leidas = 0
         $sesionUI.Final = $false
         $sesionUI.Resumen = ''
