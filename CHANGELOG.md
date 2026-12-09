@@ -1,5 +1,9 @@
 # Historial de ZeroStart
 
+## 1.4.2 · 9 de diciembre de 2026
+
+- El menú de los equipos de destino permite pegar el pase del lote y ya no ofrece abrir una sesión en GitHub. El técnico genera un pase en su propio equipo y lo reutiliza hasta su vencimiento.
+
 ## 1.4.1 · 9 de diciembre de 2026
 
 - Dirección estable de inicio: `irm https://w1lm3rf.github.io/AsistentePC/ | iex`. Abre la versión publicada en GitHub.
