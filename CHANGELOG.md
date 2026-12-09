@@ -1,5 +1,9 @@
 # Historial de ZeroStart
 
+## 1.3.0 · 9 de diciembre de 2026
+
+- Los equipos administrados pueden recibir ZeroStart Medios v1 desde Intune. Para PCTriage y SAP, ZeroStart prioriza esos instaladores y verifica la copia por SHA-256 antes de ejecutarla. El paquete de Intune prepara los medios y las casillas siguen controlando qué aplicaciones se instalan.
+
 ## 1.2.5 · 9 de diciembre de 2026
 
 - ZeroStart solicita a Windows mantener activos el equipo y la pantalla mientras la ventana está abierta o se ejecuta el mantenimiento en segundo plano.
