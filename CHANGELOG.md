@@ -1,5 +1,9 @@
 # Historial de ZeroStart
 
+## 1.4.0 · 9 de diciembre de 2026
+
+- Acceso temporal a PCTriage y SAP desde GitHub. El administrador genera un comando para el grupo de equipos, con enlaces de descarga de los tres paquetes y sin un token de cuenta en los dispositivos. ZeroStart verifica el SHA-256 de cada descarga seleccionada.
+
 ## 1.3.0 · 9 de diciembre de 2026
 
 - Los equipos administrados pueden recibir ZeroStart Medios v1 desde Intune. Para PCTriage y SAP, ZeroStart prioriza esos instaladores y verifica la copia por SHA-256 antes de ejecutarla. El paquete de Intune prepara los medios y las casillas siguen controlando qué aplicaciones se instalan.
