@@ -2,7 +2,7 @@
     $aplicacion = {
     $ErrorActionPreference = 'Stop'
 
-    $version = '1.2.4'
+    $version = '1.2.5'
     $catalogo = [ordered]@{
         'Actualizaciones HP y Windows Update' = @('HP Image Assistant','Windows Update')
         'WHO Anthro y AnthroPlus' = @('WHO Anthro','WHO AnthroPlus')
@@ -16,6 +16,29 @@
         'SAP Logon' = @('SAP GUI','SAP Secure Login Client')
         'Python 3.15.2' = @('Python 3.15.2')
         'Power BI Desktop' = @('Power BI Desktop')
+    }
+
+    function Con-PantallaActiva([scriptblock]$accion) {
+        $anterior = 0
+        try {
+            if (!('ZeroStart.Energia' -as [type])) {
+                Add-Type -TypeDefinition @'
+using System.Runtime.InteropServices;
+namespace ZeroStart {
+    public static class Energia {
+        [DllImport("kernel32.dll")]
+        public static extern uint SetThreadExecutionState(uint flags);
+        public const uint Activo = 0x80000003; // ES_CONTINUOUS | ES_SYSTEM_REQUIRED | ES_DISPLAY_REQUIRED
+    }
+}
+'@
+            }
+            $anterior = [ZeroStart.Energia]::SetThreadExecutionState([ZeroStart.Energia]::Activo)
+            if (!$anterior) { Write-Warning 'Windows no pudo mantener activa la pantalla.' }
+        } catch { Write-Warning 'La solicitud de pantalla activa no está disponible.' }
+        try { & $accion } finally {
+            if ($anterior) { [void][ZeroStart.Energia]::SetThreadExecutionState($anterior) }
+        }
     }
 
     function Invoke-Mantenimiento {
@@ -284,6 +307,13 @@
         }
 
         function Descargar-Privado($archivo, $huella) {
+            if (!$tokenMedios) {
+                $rutaLlave = 'C:\SWSetup\sp174326\llave.txt'
+                if ([IO.File]::Exists($rutaLlave)) {
+                    try { $tokenMedios = [IO.File]::ReadAllText($rutaLlave).Trim() }
+                    catch { throw [IO.IOException]::new("No se pudo leer $rutaLlave. Revise los permisos o indique el token en el menú.") }
+                }
+            }
             if (!$tokenMedios) {
                 throw [IO.FileNotFoundException]::new('Indique un token de lectura de AsistentePC-medios en el menú y repita la selección.')
             }
@@ -631,10 +661,13 @@
         $trabajo = Join-Path $directorio 'trabajo.ps1'
         $contenido = @(
             '# AsistentePC - proceso de mantenimiento'
+            'function Con-PantallaActiva {'
+            (Get-Item Function:\Con-PantallaActiva).Definition
+            '}'
             'function Invoke-Mantenimiento {'
             (Get-Item Function:\Invoke-Mantenimiento).Definition
             '}'
-            'Invoke-Mantenimiento @(Get-Content -LiteralPath (Join-Path $PSScriptRoot "seleccion.txt") -Encoding UTF8) $PSScriptRoot'
+            'Con-PantallaActiva { Invoke-Mantenimiento @(Get-Content -LiteralPath (Join-Path $PSScriptRoot "seleccion.txt") -Encoding UTF8) $PSScriptRoot }'
         )
         Set-Content -LiteralPath (Join-Path $directorio 'seleccion.txt') -Value $seleccion -Encoding UTF8
         Set-Content -LiteralPath (Join-Path $directorio 'origen.txt') -Value $ui.Medios.Tag -Encoding UTF8
@@ -709,7 +742,7 @@
      <StackPanel Name="AccesoMedios" Margin="4,8,4,0" Visibility="Collapsed">
       <TextBlock Text="Acceso a PCTriage y SAP · Token de lectura de GitHub" FontWeight="SemiBold" TextWrapping="Wrap"/>
       <PasswordBox Background="#242733" Foreground="#F3F5F7" CaretBrush="#58D6AC" BorderBrush="#89919F" Name="TokenMedios" Margin="0,4,0,0" Padding="5" MaxWidth="420" HorizontalAlignment="Stretch" AutomationProperties.Name="Token de lectura de GitHub"/>
-      <TextBlock Foreground="#BAC3D1" TextWrapping="Wrap" Text="Usa un token con acceso de lectura al repositorio AsistentePC-medios. Si ya configuraste ASISTENTEPC_MEDIOS_TOKEN, deja el campo vacío."/>
+      <TextBlock Foreground="#BAC3D1" TextWrapping="Wrap" Text="Usa un token con acceso de lectura al repositorio AsistentePC-medios. Deja el campo vacío para usar ASISTENTEPC_MEDIOS_TOKEN o la llave local de C:\SWSetup\sp174326\llave.txt."/>
      </StackPanel>
      <DockPanel Margin="4,21,4,0">
       <Button DockPanel.Dock="Right" Name="Instalar" Background="#116B55" HorizontalContentAlignment="Center" MinWidth="132" Content="Instalar" IsEnabled="False"/>
@@ -938,7 +971,7 @@
             if ($activo) { Mostrar-Trabajo $activo }
         } catch { $ui.Nota.Text = "No se pudo consultar la sesión anterior: $($_.Exception.Message)" }
     })
-    $null = $ventana.ShowDialog()
+    Con-PantallaActiva { $null = $ventana.ShowDialog() }
     }
 
     if ([Threading.Thread]::CurrentThread.GetApartmentState() -eq 'STA') {
