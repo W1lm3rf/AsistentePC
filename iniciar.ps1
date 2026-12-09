@@ -4,7 +4,7 @@ param([string]$PaseZeroStart)
     param([string]$pase)
     $ErrorActionPreference = 'Stop'
 
-    $version = '1.4.0'
+    $version = '1.4.1'
     $catalogo = [ordered]@{
         'Actualizaciones HP y Windows Update' = @('HP Image Assistant','Windows Update')
         'WHO Anthro y AnthroPlus' = @('WHO Anthro','WHO AnthroPlus')
@@ -684,7 +684,32 @@ namespace ZeroStart {
         } finally { if ($puerta) { $puerta.Dispose() } }
     }
 
+    function Leer-AccesoMedios([string]$entrada) {
+        $entrada = $entrada.Trim()
+        if (!$entrada) { return @{} }
+        if ($entrada -cmatch '^(github_pat_|ghp_)[A-Za-z0-9_]+$') { return @{Token=$entrada} }
+        # Tomar únicamente los datos del pase. El contenido pegado nunca se ejecuta.
+        if ($entrada -match "'([A-Za-z0-9+/=]+)'\s*$") { $entrada = $Matches[1] }
+        try {
+            $datos = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($entrada)) | ConvertFrom-Json
+            foreach ($archivo in 'PCTriage.msi','SAPGUI_800_6-80006341.Aplicacion.exe','SAPSetupSLC02_4-80001954.1.Complemento.exe') {
+                $url = [uri]$datos.$archivo
+                if (!$url.IsAbsoluteUri -or $url.Scheme -ne 'https' -or $url.Host -ne 'release-assets.githubusercontent.com' -or !$url.IsDefaultPort -or $url.UserInfo) { throw 'URL' }
+                if ($url.Query -notmatch '(?:[?&])se=([^&]+)') { throw 'Fecha' }
+                $fin = [datetimeoffset]::Parse([uri]::UnescapeDataString($Matches[1]))
+                if ($fin -le [datetimeoffset]::UtcNow) { return @{Caducado=$true} }
+            }
+        } catch { throw 'Pega el comando completo del generador privado de ZeroStart o un token de lectura válido.' }
+        return @{Pase=$entrada}
+    }
+
     function Lanzar-Trabajo([string[]]$seleccion, $base) {
+        $acceso = @{}
+        if ($seleccion -contains 'PCTriage' -or $seleccion -contains 'SAP GUI') {
+            if ($pase) { $acceso = Leer-AccesoMedios $pase }
+            if ($ui.TokenMedios.Password.Length) { $acceso = Leer-AccesoMedios $ui.TokenMedios.Password }
+            if ($acceso.Caducado) { throw 'El pase de descarga ha caducado. Abre el acceso corto de ZeroStart y pega un pase nuevo del generador privado.' }
+        }
         $directorio = Join-Path $base ('Informes\{0}-{1}' -f (Get-Date -Format 'yyyyMMdd-HHmmss'), [guid]::NewGuid().ToString('N').Substring(0,8))
         $null = New-Item -ItemType Directory -Path $directorio -Force
         $trabajo = Join-Path $directorio 'trabajo.ps1'
@@ -709,8 +734,8 @@ namespace ZeroStart {
         try {
             [Environment]::SetEnvironmentVariable('ZEROSTART_PASE', $null, 'Process')
             if ($seleccion -contains 'PCTriage' -or $seleccion -contains 'SAP GUI') {
-                if ($pase) { $env:ZEROSTART_PASE = $pase }
-                if ($ui.TokenMedios.Password.Length) { $env:ASISTENTEPC_MEDIOS_TOKEN = $ui.TokenMedios.Password.Trim() }
+                if ($acceso.Pase) { $env:ZEROSTART_PASE = $acceso.Pase }
+                if ($acceso.Token) { $env:ASISTENTEPC_MEDIOS_TOKEN = $acceso.Token }
             } else {
                 [Environment]::SetEnvironmentVariable('ASISTENTEPC_MEDIOS_TOKEN', $null, 'Process')
             }
@@ -773,9 +798,10 @@ namespace ZeroStart {
     <StackPanel Name="Planes">
      <UniformGrid Name="Opciones" Columns="6"/>
      <StackPanel Name="AccesoMedios" Margin="4,8,4,0" Visibility="Collapsed">
-      <TextBlock Text="Acceso a PCTriage y SAP · Token de lectura de GitHub" FontWeight="SemiBold" TextWrapping="Wrap"/>
-      <PasswordBox Background="#242733" Foreground="#F3F5F7" CaretBrush="#58D6AC" BorderBrush="#89919F" Name="TokenMedios" Margin="0,4,0,0" Padding="5" MaxWidth="420" HorizontalAlignment="Stretch" AutomationProperties.Name="Token de lectura de GitHub"/>
-      <TextBlock Foreground="#BAC3D1" TextWrapping="Wrap" Text="Usa un token con acceso de lectura al repositorio AsistentePC-medios. Deja el campo vacío para usar ASISTENTEPC_MEDIOS_TOKEN o la llave local de C:\SWSetup\sp174326\llave.txt."/>
+      <Button Name="GenerarPase" Content="Abrir generador privado en GitHub" HorizontalAlignment="Left" Margin="0,0,0,5"/>
+      <TextBlock Text="Acceso a PCTriage y SAP" FontWeight="SemiBold" TextWrapping="Wrap"/>
+      <PasswordBox Background="#242733" Foreground="#F3F5F7" CaretBrush="#58D6AC" BorderBrush="#89919F" Name="TokenMedios" Margin="0,4,0,0" Padding="5" MaxWidth="420" HorizontalAlignment="Stretch" AutomationProperties.Name="Pase privado o token de lectura"/>
+      <TextBlock Foreground="#BAC3D1" TextWrapping="Wrap" Text="Pega el comando del generador privado o tu token de lectura. Si este equipo ya tiene la llave configurada, deja el campo vacío."/>
      </StackPanel>
      <DockPanel Margin="4,21,4,0">
       <Button DockPanel.Dock="Right" Name="Instalar" Background="#116B55" HorizontalContentAlignment="Center" MinWidth="132" Content="Instalar" IsEnabled="False"/>
@@ -798,7 +824,7 @@ namespace ZeroStart {
     $ventana.Title = "ZeroStart v$version · Edición Forja"
     $ventana.FindName('Edicion').Text = "v$version · Edición Forja"
     $ui = @{}
-    foreach ($nombre in 'Titulo','Descripcion','Planes','Opciones','Instalar','Medios','AccesoMedios','TokenMedios','Cantidad','Tareas','Tiempo','Nota','Informe','Volver') {
+    foreach ($nombre in 'Titulo','Descripcion','Planes','Opciones','Instalar','Medios','AccesoMedios','GenerarPase','TokenMedios','Cantidad','Tareas','Tiempo','Nota','Informe','Volver') {
         $ui[$nombre] = $ventana.FindName($nombre)
     }
     $menu = @{Titulo=$ui.Titulo.Text; Descripcion=$ui.Descripcion.Text; Altura=$ventana.Height}
@@ -994,6 +1020,7 @@ namespace ZeroStart {
         $ventana.Height = $menu.Altura
         $null = $ui.Opciones.Children[0].Focus()
     })
+    $ui.GenerarPase.Add_Click({ Start-Process 'https://github.com/W1lm3rf/AsistentePC-medios/actions/workflows/generar-comando.yml' })
     $ui.Instalar.Add_Click({ Comenzar })
     $ui.Informe.Add_Click({ Start-Process notepad.exe -ArgumentList ('"{0}"' -f $sesionUI.Trabajo.Registro) })
     $ventana.Add_Closed({ $timer.Stop() })
