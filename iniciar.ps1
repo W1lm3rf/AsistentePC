@@ -1,8 +1,10 @@
+param([string]$PaseZeroStart)
 & {
     $aplicacion = {
+    param([string]$pase)
     $ErrorActionPreference = 'Stop'
 
-    $version = '1.3.0'
+    $version = '1.4.0'
     $catalogo = [ordered]@{
         'Actualizaciones HP y Windows Update' = @('HP Image Assistant','Windows Update')
         'WHO Anthro y AnthroPlus' = @('WHO Anthro','WHO AnthroPlus')
@@ -46,6 +48,8 @@ namespace ZeroStart {
         $ErrorActionPreference = 'Stop'
         $ProgressPreference = 'SilentlyContinue'
         [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+        $paseMedios = $env:ZEROSTART_PASE
+        [Environment]::SetEnvironmentVariable('ZEROSTART_PASE', $null, 'Process')
         $tokenMedios = $env:ASISTENTEPC_MEDIOS_TOKEN
         [Environment]::SetEnvironmentVariable('ASISTENTEPC_MEDIOS_TOKEN', $null, 'Process')
         $base = Split-Path (Split-Path $Directorio)
@@ -307,6 +311,21 @@ namespace ZeroStart {
         }
 
         function Descargar-Privado($archivo, $huella) {
+            if ($paseMedios) {
+                $ruta = Join-Path $staging $archivo
+                try {
+                    $enlaces = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($paseMedios)) | ConvertFrom-Json
+                    $enlace = [uri]$enlaces.$archivo
+                    if (!$enlace.IsAbsoluteUri -or $enlace.Scheme -ne 'https' -or $enlace.Host -ne 'release-assets.githubusercontent.com' -or !$enlace.IsDefaultPort -or $enlace.UserInfo) { throw 'Enlace inválido' }
+                    $cliente = [Net.WebClient]::new()
+                    try { $cliente.DownloadFile($enlace,$ruta) } finally { $cliente.Dispose() }
+                } catch {
+                    throw [IO.FileNotFoundException]::new("No se pudo descargar $archivo con el pase. Compruebe la conexión o genere un nuevo comando de acceso.")
+                }
+                Avance 'Verificando la descarga'
+                if ((Get-FileHash -LiteralPath $ruta -Algorithm SHA256).Hash -ne $huella) { throw "La huella de $archivo no coincide con la versión verificada." }
+                return $ruta
+            }
             if (!$tokenMedios) {
                 $rutaLlave = 'C:\SWSetup\sp174326\llave.txt'
                 if ([IO.File]::Exists($rutaLlave)) {
@@ -315,7 +334,7 @@ namespace ZeroStart {
                 }
             }
             if (!$tokenMedios) {
-                throw [IO.FileNotFoundException]::new('Faltan los medios de Intune en este equipo. Sincronice el dispositivo después de asignar ZeroStart Medios v1, o use un token de lectura de AsistentePC-medios.')
+                throw [IO.FileNotFoundException]::new('Para PCTriage o SAP, abra ZeroStart con el comando de acceso generado para el grupo de equipos o indique un token de lectura.')
             }
             $api = 'https://api.github.com/repos/W1lm3rf/AsistentePC-medios/releases'
             $cabeceras = @{Authorization="Bearer $tokenMedios"; Accept='application/vnd.github+json'}
@@ -502,7 +521,7 @@ namespace ZeroStart {
                 if ($Nube) {
                     if ($MSI -and (Verificar-Local)) { Anotar $tarea 'OK' 'Ya instalado.'; return }
                     $origenIntune = Join-Path $base "MediosIntune\v1\$archivo"
-                    if (Test-Path -LiteralPath $origenIntune -PathType Leaf) {
+                    if (!$paseMedios -and (Test-Path -LiteralPath $origenIntune -PathType Leaf)) {
                         Avance 'Verificando el instalador distribuido por Intune'
                         $ruta = Join-Path $staging $archivo
                         Copy-Item -LiteralPath $origenIntune -Destination $ruta
@@ -510,7 +529,7 @@ namespace ZeroStart {
                             throw "El instalador de Intune no coincide con la versión verificada. Repare ZeroStart Medios v1 en Intune."
                         }
                     } else {
-                        Avance 'Consultando el origen alternativo de GitHub'
+                        Avance 'Descargando desde GitHub'
                         $ruta = Descargar-Privado $archivo $huella
                     }
                 } else {
@@ -685,15 +704,19 @@ namespace ZeroStart {
         $registro = Join-Path $directorio 'resultado.txt'
         Set-Content -LiteralPath $registro -Value "ZeroStart v$version · Edición Forja. Seleccion: $($seleccion -join ', '). Inicio: $(Get-Date -Format s)" -Encoding UTF8
         $motor = Join-Path $env:windir 'System32\WindowsPowerShell\v1.0\powershell.exe'
+        $paseAnterior = $env:ZEROSTART_PASE
         $tokenAnterior = $env:ASISTENTEPC_MEDIOS_TOKEN
         try {
+            [Environment]::SetEnvironmentVariable('ZEROSTART_PASE', $null, 'Process')
             if ($seleccion -contains 'PCTriage' -or $seleccion -contains 'SAP GUI') {
+                if ($pase) { $env:ZEROSTART_PASE = $pase }
                 if ($ui.TokenMedios.Password.Length) { $env:ASISTENTEPC_MEDIOS_TOKEN = $ui.TokenMedios.Password.Trim() }
             } else {
                 [Environment]::SetEnvironmentVariable('ASISTENTEPC_MEDIOS_TOKEN', $null, 'Process')
             }
             $p = Start-Process $motor -ArgumentList ('-NoProfile -NonInteractive -ExecutionPolicy RemoteSigned -File "{0}"' -f $trabajo) -PassThru -WindowStyle Hidden -RedirectStandardError (Join-Path $directorio 'motor-error.txt')
         } finally {
+            [Environment]::SetEnvironmentVariable('ZEROSTART_PASE', $paseAnterior, 'Process')
             [Environment]::SetEnvironmentVariable('ASISTENTEPC_MEDIOS_TOKEN', $tokenAnterior, 'Process')
             $ui.TokenMedios.Clear()
         }
@@ -896,7 +919,7 @@ namespace ZeroStart {
         $cantidad = @($ui.Opciones.Children | Where-Object IsChecked).Count
         $ui.Cantidad.Text = if ($cantidad -eq 1) { '1 seleccionado' } else { "$cantidad seleccionados" }
         $nube = @($ui.Opciones.Children | Where-Object { $_.IsChecked -and $_.Tag -in 'PCTriage','SAP Logon' })
-        $ui.AccesoMedios.Visibility = if ($nube.Count -and !(Test-Path -LiteralPath (Join-Path $env:ProgramFiles 'AsistentePC\MediosIntune\v1\ZeroStart-Medios.ps1') -PathType Leaf)) { 'Visible' } else { 'Collapsed' }
+        $ui.AccesoMedios.Visibility = if (!$pase -and $nube.Count -and !(Test-Path -LiteralPath (Join-Path $env:ProgramFiles 'AsistentePC\MediosIntune\v1\ZeroStart-Medios.ps1') -PathType Leaf)) { 'Visible' } else { 'Collapsed' }
         if (!$nube.Count) { $ui.TokenMedios.Clear() }
         $local = @($ui.Opciones.Children | Where-Object { $_.IsChecked -and $_.Tag -in 'SQL','Python 3.15.2','Power BI Desktop' })
         $ui.Medios.Visibility = if ($local.Count) { 'Visible' } else { 'Collapsed' }
@@ -985,7 +1008,7 @@ namespace ZeroStart {
     }
 
     if ([Threading.Thread]::CurrentThread.GetApartmentState() -eq 'STA') {
-        & $aplicacion
+        & $aplicacion $PaseZeroStart
     } else {
         $espacio = [runspacefactory]::CreateRunspace()
         $espacio.ApartmentState = 'STA'
@@ -994,7 +1017,7 @@ namespace ZeroStart {
         try {
             $espacio.Open()
             $motorUI.Runspace = $espacio
-            $null = $motorUI.AddScript($aplicacion.ToString()).Invoke()
+            $null = $motorUI.AddScript($aplicacion.ToString()).AddArgument($PaseZeroStart).Invoke()
             if ($motorUI.HadErrors) { throw $motorUI.Streams.Error[0] }
         } finally {
             $motorUI.Dispose()
