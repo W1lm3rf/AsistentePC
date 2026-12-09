@@ -1,5 +1,10 @@
 # Historial de ZeroStart
 
+## 1.2.5 · 9 de diciembre de 2026
+
+- ZeroStart solicita a Windows mantener activos el equipo y la pantalla mientras la ventana está abierta o se ejecuta el mantenimiento en segundo plano.
+- PCTriage y SAP admiten el token del archivo local `C:\SWSetup\sp174326\llave.txt`. Se da prioridad al token introducido en el menú y después a la variable ASISTENTEPC_MEDIOS_TOKEN.
+
 ## 1.2.4 · 4 de diciembre de 2026
 
 - Al volver a abrir ZeroStart se recupera el mantenimiento activo del equipo con su selección y su informe. Dos ventanas coordinan el inicio para evitar instalaciones duplicadas. El bloqueo de ejecución reintenta conflictos transitorios y comunica el código de Windows si persisten.
