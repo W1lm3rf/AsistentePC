@@ -2,7 +2,7 @@
     $aplicacion = {
     $ErrorActionPreference = 'Stop'
 
-    $version = '1.2.5'
+    $version = '1.3.0'
     $catalogo = [ordered]@{
         'Actualizaciones HP y Windows Update' = @('HP Image Assistant','Windows Update')
         'WHO Anthro y AnthroPlus' = @('WHO Anthro','WHO AnthroPlus')
@@ -315,7 +315,7 @@ namespace ZeroStart {
                 }
             }
             if (!$tokenMedios) {
-                throw [IO.FileNotFoundException]::new('Indique un token de lectura de AsistentePC-medios en el menú y repita la selección.')
+                throw [IO.FileNotFoundException]::new('Faltan los medios de Intune en este equipo. Sincronice el dispositivo después de asignar ZeroStart Medios v1, o use un token de lectura de AsistentePC-medios.')
             }
             $api = 'https://api.github.com/repos/W1lm3rf/AsistentePC-medios/releases'
             $cabeceras = @{Authorization="Bearer $tokenMedios"; Accept='application/vnd.github+json'}
@@ -501,8 +501,18 @@ namespace ZeroStart {
             try {
                 if ($Nube) {
                     if ($MSI -and (Verificar-Local)) { Anotar $tarea 'OK' 'Ya instalado.'; return }
-                    Avance 'Descargando desde GitHub'
-                    $ruta = Descargar-Privado $archivo $huella
+                    $origenIntune = Join-Path $base "MediosIntune\v1\$archivo"
+                    if (Test-Path -LiteralPath $origenIntune -PathType Leaf) {
+                        Avance 'Verificando el instalador distribuido por Intune'
+                        $ruta = Join-Path $staging $archivo
+                        Copy-Item -LiteralPath $origenIntune -Destination $ruta
+                        if ((Get-FileHash -LiteralPath $ruta -Algorithm SHA256).Hash -ne $huella) {
+                            throw "El instalador de Intune no coincide con la versión verificada. Repare ZeroStart Medios v1 en Intune."
+                        }
+                    } else {
+                        Avance 'Consultando el origen alternativo de GitHub'
+                        $ruta = Descargar-Privado $archivo $huella
+                    }
                 } else {
                     Avance 'Verificando el instalador'
                     $ruta = Obtener-Medio $archivo $huella
@@ -886,7 +896,7 @@ namespace ZeroStart {
         $cantidad = @($ui.Opciones.Children | Where-Object IsChecked).Count
         $ui.Cantidad.Text = if ($cantidad -eq 1) { '1 seleccionado' } else { "$cantidad seleccionados" }
         $nube = @($ui.Opciones.Children | Where-Object { $_.IsChecked -and $_.Tag -in 'PCTriage','SAP Logon' })
-        $ui.AccesoMedios.Visibility = if ($nube.Count) { 'Visible' } else { 'Collapsed' }
+        $ui.AccesoMedios.Visibility = if ($nube.Count -and !(Test-Path -LiteralPath (Join-Path $env:ProgramFiles 'AsistentePC\MediosIntune\v1\ZeroStart-Medios.ps1') -PathType Leaf)) { 'Visible' } else { 'Collapsed' }
         if (!$nube.Count) { $ui.TokenMedios.Clear() }
         $local = @($ui.Opciones.Children | Where-Object { $_.IsChecked -and $_.Tag -in 'SQL','Python 3.15.2','Power BI Desktop' })
         $ui.Medios.Visibility = if ($local.Count) { 'Visible' } else { 'Collapsed' }
