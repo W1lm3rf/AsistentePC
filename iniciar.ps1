@@ -1,10 +1,8 @@
-param([string]$PaseZeroStart)
 & {
     $aplicacion = {
-    param([string]$pase)
     $ErrorActionPreference = 'Stop'
 
-    $version = '1.4.2'
+    $version = '1.5.2'
     $catalogo = [ordered]@{
         'Actualizaciones HP y Windows Update' = @('HP Image Assistant','Windows Update')
         'WHO Anthro y AnthroPlus' = @('WHO Anthro','WHO AnthroPlus')
@@ -48,10 +46,6 @@ namespace ZeroStart {
         $ErrorActionPreference = 'Stop'
         $ProgressPreference = 'SilentlyContinue'
         [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
-        $paseMedios = $env:ZEROSTART_PASE
-        [Environment]::SetEnvironmentVariable('ZEROSTART_PASE', $null, 'Process')
-        $tokenMedios = $env:ASISTENTEPC_MEDIOS_TOKEN
-        [Environment]::SetEnvironmentVariable('ASISTENTEPC_MEDIOS_TOKEN', $null, 'Process')
         $base = Split-Path (Split-Path $Directorio)
         $estado = [ordered]@{ Fallos = 0; Pendientes = 0; Reinicio = $false }
         $lineas = [Collections.Generic.List[string]]::new()
@@ -298,71 +292,19 @@ namespace ZeroStart {
             Anotar $nombre 'OK' 'Instalacion confirmada en Windows.'
         }
 
-        function Obtener-Medio($archivo, $huella, $url) {
-            $origen = Join-Path $carpetaMedios $archivo
+        function Obtener-Medio($archivo, $huella, $url, $carpeta = $carpetaMedios) {
+            $origen = Join-Path $carpeta $archivo
             if (!(Test-Path -LiteralPath $origen -PathType Leaf)) {
                 if ($url) { return Descargar $url $archivo $huella $staging }
-                throw [IO.FileNotFoundException]::new("Falta $archivo en $carpetaMedios. Copie el paquete y repita la seleccion.")
+                if (!(Test-Path -LiteralPath $carpeta -PathType Container)) {
+                    throw [IO.DirectoryNotFoundException]::new("No se puede acceder a $carpeta. Comprueba la conexión y los permisos de lectura de la cuenta de Windows.")
+                }
+                throw [IO.FileNotFoundException]::new("Falta $archivo en $carpeta. Verifica el acceso a la carpeta y el archivo publicado para esta versión.")
             }
             $copia = Join-Path $staging $archivo
             Copy-Item -LiteralPath $origen -Destination $copia
-            if ((Get-FileHash -LiteralPath $copia).Hash -ne $huella) { throw "La huella de $archivo no coincide con el instalador verificado." }
+            if ((Get-FileHash -LiteralPath $copia -Algorithm SHA256).Hash -ne $huella) { throw "La huella de $archivo no coincide con el instalador verificado." }
             return $copia
-        }
-
-        function Descargar-Privado($archivo, $huella) {
-            if ($paseMedios) {
-                $ruta = Join-Path $staging $archivo
-                try {
-                    $enlaces = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($paseMedios)) | ConvertFrom-Json
-                    $enlace = [uri]$enlaces.$archivo
-                    if (!$enlace.IsAbsoluteUri -or $enlace.Scheme -ne 'https' -or $enlace.Host -ne 'release-assets.githubusercontent.com' -or !$enlace.IsDefaultPort -or $enlace.UserInfo) { throw 'Enlace inválido' }
-                    $cliente = [Net.WebClient]::new()
-                    try { $cliente.DownloadFile($enlace,$ruta) } finally { $cliente.Dispose() }
-                } catch {
-                    throw [IO.FileNotFoundException]::new("No se pudo descargar $archivo con el pase. Compruebe la conexión o genere un nuevo comando de acceso.")
-                }
-                Avance 'Verificando la descarga'
-                if ((Get-FileHash -LiteralPath $ruta -Algorithm SHA256).Hash -ne $huella) { throw "La huella de $archivo no coincide con la versión verificada." }
-                return $ruta
-            }
-            if (!$tokenMedios) {
-                $rutaLlave = 'C:\SWSetup\sp174326\llave.txt'
-                if ([IO.File]::Exists($rutaLlave)) {
-                    try { $tokenMedios = [IO.File]::ReadAllText($rutaLlave).Trim() }
-                    catch { throw [IO.IOException]::new("No se pudo leer $rutaLlave. Revise los permisos o indique el token en el menú.") }
-                }
-            }
-            if (!$tokenMedios) {
-                throw [IO.FileNotFoundException]::new('Para PCTriage o SAP, abra ZeroStart con el comando de acceso generado para el grupo de equipos o indique un token de lectura.')
-            }
-            $api = 'https://api.github.com/repos/W1lm3rf/AsistentePC-medios/releases'
-            $cabeceras = @{Authorization="Bearer $tokenMedios"; Accept='application/vnd.github+json'}
-            $ruta = Join-Path $staging $archivo
-            try {
-                $release = Invoke-RestMethod -Uri "$api/tags/v1" -Headers $cabeceras -UserAgent 'AsistentePC'
-                $recurso = $release.assets | Where-Object name -CEQ $archivo | Select-Object -First 1
-                if (!$recurso.id) { throw "La publicación v1 no contiene $archivo." }
-                # HttpWebRequest quita Authorization al seguir la redirección al almacén de GitHub.
-                $peticion = [Net.HttpWebRequest]::Create("$api/assets/$([long]$recurso.id)")
-                $peticion.UserAgent = 'AsistentePC'
-                $peticion.Accept = 'application/octet-stream'
-                $peticion.Headers['Authorization'] = $cabeceras.Authorization
-                $respuesta = $peticion.GetResponse()
-                try {
-                    $salida = [IO.File]::Create($ruta)
-                    try { $respuesta.GetResponseStream().CopyTo($salida) } finally { $salida.Dispose() }
-                } finally { $respuesta.Dispose() }
-            } catch {
-                $causa = $_.Exception.GetBaseException()
-                if ($causa.Response -and [int]$causa.Response.StatusCode -in 401,403,404) {
-                    throw [IO.FileNotFoundException]::new('GitHub denegó el acceso. Verifique que el token tenga Contents de lectura en W1lm3rf/AsistentePC-medios y repita la selección.')
-                }
-                throw "No se pudo descargar $archivo desde la publicación privada v1. Compruebe la conexión y la disponibilidad del archivo."
-            }
-            Avance 'Verificando la descarga'
-            if ((Get-FileHash -LiteralPath $ruta -Algorithm SHA256).Hash -ne $huella) { throw "La huella de $archivo no coincide con la versión publicada para ZeroStart." }
-            return $ruta
         }
 
         function Validar-Microsoft($ruta) {
@@ -516,45 +458,24 @@ namespace ZeroStart {
             }
         }
 
-        function Instalar-Local($archivo,$huella,$argumentos,[switch]$MSI,[switch]$SAP,[switch]$Nube) {
-            try {
-                if ($Nube) {
-                    if ($MSI -and (Verificar-Local)) { Anotar $tarea 'OK' 'Ya instalado.'; return }
-                    $origenIntune = Join-Path $base "MediosIntune\v1\$archivo"
-                    if (!$paseMedios -and (Test-Path -LiteralPath $origenIntune -PathType Leaf)) {
-                        Avance 'Verificando el instalador distribuido por Intune'
-                        $ruta = Join-Path $staging $archivo
-                        Copy-Item -LiteralPath $origenIntune -Destination $ruta
-                        if ((Get-FileHash -LiteralPath $ruta -Algorithm SHA256).Hash -ne $huella) {
-                            throw "El instalador de Intune no coincide con la versión verificada. Repare ZeroStart Medios v1 en Intune."
-                        }
-                    } else {
-                        Avance 'Descargando desde GitHub'
-                        $ruta = Descargar-Privado $archivo $huella
-                    }
-                } else {
-                    Avance 'Verificando el instalador'
-                    $ruta = Obtener-Medio $archivo $huella
-                }
-                Avance 'Instalando'
-                if ($MSI) {
-                    $argsMSI = '/i "{0}" /qn /norestart /L*v "{1}"' -f $ruta,(Join-Path $Directorio 'PCTriage.log')
-                    $codigo = Ejecutar (Join-Path $env:windir 'System32\msiexec.exe') $argsMSI
-                } else { $codigo = Ejecutar $ruta $argumentos }
-                Revisar-Codigo $codigo -SAP:$SAP
-                if (!$paso.Reinicio -and !(Verificar-Local)) { throw "El instalador termino pero no se pudo confirmar $tarea en Windows." }
-                Anotar $tarea 'OK' 'Instalacion finalizada.'
-            } finally {
-                if ($Nube) {
-                    $copia = Join-Path $staging $archivo
-                    if (Test-Path -LiteralPath $copia -PathType Leaf) { Remove-Item -LiteralPath $copia -Force }
-                }
-            }
+        function Instalar-Paquete($archivo,$huella,$argumentos,[switch]$MSI,[switch]$SAP,$carpeta = $carpetaMedios) {
+            if ($MSI -and (Verificar-Local)) { Anotar $tarea 'OK' 'Ya instalado.'; return }
+            Avance 'Copiando y verificando el instalador'
+            $ruta = Obtener-Medio $archivo $huella -carpeta $carpeta
+            Avance 'Instalando'
+            if ($MSI) {
+                $argsMSI = '/i "{0}" /qn /norestart /L*v "{1}"' -f $ruta,(Join-Path $Directorio 'PCTriage.log')
+                $codigo = Ejecutar (Join-Path $env:windir 'System32\msiexec.exe') $argsMSI
+            } else { $codigo = Ejecutar $ruta $argumentos }
+            Revisar-Codigo $codigo -SAP:$SAP
+            if (!$paso.Reinicio -and !(Verificar-Local)) { throw "El instalador termino pero no se pudo confirmar $tarea en Windows." }
+            Anotar $tarea 'OK' 'Instalacion finalizada.'
         }
 
-        $carpetaMedios = Get-Content -LiteralPath (Join-Path $Directorio 'origen.txt') -Encoding UTF8 -ErrorAction SilentlyContinue
-        if (!$carpetaMedios) { $carpetaMedios = $env:ASISTENTEPC_INSTALADORES }
+        $carpetaMedios = $env:ASISTENTEPC_INSTALADORES
         if (!$carpetaMedios) { $carpetaMedios = Join-Path $env:SystemDrive 'SWSetup\sp174326\instaladores-desde-MV' }
+        $carpetaPrivada = $env:ASISTENTEPC_MEDIOS_PRIVADOS
+        if (!$carpetaPrivada) { $carpetaPrivada = '\\ntarchivos\Soporte Mesa de Servicios\ALISTAMIENTO\Kit_Perfilamiento_Windows\Instaladores' }
         $staging = Join-Path $Directorio 'Paquetes'
         $bloqueo = $null
         try {
@@ -581,22 +502,26 @@ namespace ZeroStart {
             $tareas['SQL Express 2019'] = { Instalar-SQL }
             $tareas['Java'] = { Instalar-WinGet 'Oracle.JavaRuntimeEnvironment' '--architecture x86 --scope machine' }
             $tareas['PCTriage'] = {
-                Instalar-Local 'PCTriage.msi' 'E6A467F87952992424185B5EEB8D28E34E9591405220E298346D372AC795900F' '' -MSI -Nube
+                Instalar-Paquete 'PCTriage.msi' 'E6A467F87952992424185B5EEB8D28E34E9591405220E298346D372AC795900F' '' -MSI -Carpeta $carpetaPrivada
             }
-            $tareas['SAP GUI'] = { Instalar-Local 'SAPGUI_800_6-80006341.Aplicacion.exe' '0EE74AC88428DB86EA433E329AC17493AC1645A54624F9BD2672DF7B004171DF' '/silent /product="SAPGUI"' -SAP -Nube }
-            $tareas['SAP Secure Login Client'] = { Instalar-Local 'SAPSetupSLC02_4-80001954.1.Complemento.exe' '484147BB5BB769C47E9F4BE549113C1431554E1D394B989DF47D59EC2DD44159' '/silent /product="SLC"' -SAP -Nube }
+            $tareas['SAP GUI'] = {
+                # Representar la ó explícitamente para Windows PowerShell 5.1 al leer el script sin BOM.
+                $archivo = 'SAPGUI_800_6-80006341 Aplicaci{0}n.exe' -f [char]0x00F3
+                Instalar-Paquete $archivo '0EE74AC88428DB86EA433E329AC17493AC1645A54624F9BD2672DF7B004171DF' '/silent /product="SAPGUI"' -SAP -Carpeta $carpetaPrivada
+            }
+            $tareas['SAP Secure Login Client'] = { Instalar-Paquete 'SAPSetupSLC02_4-80001954 1 Complemento.exe' '484147BB5BB769C47E9F4BE549113C1431554E1D394B989DF47D59EC2DD44159' '/silent /product="SLC"' -SAP -Carpeta $carpetaPrivada }
             $tareas['Python 3.15.2'] = {
                 $archivo = 'python-3.15.2-amd64 PYTHON.exe'
                 if (Producto-Registrado 'Python 3.15.2 (64-bit)') { Anotar $tarea 'OK' 'Ya instalado.' }
                 elseif (Test-Path -LiteralPath (Join-Path $carpetaMedios $archivo)) {
-                    Instalar-Local $archivo '06E225A228191B0F4D1DCF6905FBB21BF9F6970D13A2EC63137AB9BEE76F15AA' '/quiet InstallAllUsers=1 Include_test=0'
+                    Instalar-Paquete $archivo '06E225A228191B0F4D1DCF6905FBB21BF9F6970D13A2EC63137AB9BEE76F15AA' '/quiet InstallAllUsers=1 Include_test=0'
                 } else { Instalar-WinGet 'Python.Python.3.15' '--version 3.15.2 --architecture x64 --scope machine' }
             }
             $tareas['Power BI Desktop'] = {
                 $archivo = 'PBI POWER BI DesktopSetup_x64.exe'
                 if (Verificar-Local) { Anotar $tarea 'OK' 'Ya instalado.' }
                 elseif (Test-Path -LiteralPath (Join-Path $carpetaMedios $archivo)) {
-                    Instalar-Local $archivo '55E8EE44AA908D75EDAED4BDB1A34863F41C047951F3724F298486FE07049F2D' '-quiet -norestart ACCEPT_EULA=1'
+                    Instalar-Paquete $archivo '55E8EE44AA908D75EDAED4BDB1A34863F41C047951F3724F298486FE07049F2D' '-quiet -norestart ACCEPT_EULA=1'
                 } else { Instalar-WinGet 'Microsoft.PowerBI' '--architecture x64 --scope machine' }
             }
             $dependencias = @{'SQL Express 2019'='SSMS 18'; 'SAP Secure Login Client'='SAP GUI'}
@@ -611,6 +536,7 @@ namespace ZeroStart {
                         Anotar $tarea 'PENDIENTE' "Complete primero $($dependencias[$tarea]) y atienda cualquier reinicio pendiente."
                     } else { & $tareas[$tarea] }
                 } catch [IO.FileNotFoundException] { Anotar $tarea 'PENDIENTE' $_.Exception.Message }
+                catch [IO.DirectoryNotFoundException] { Anotar $tarea 'PENDIENTE' $_.Exception.Message }
                 catch { Anotar $tarea 'ERROR' $_.Exception.Message }
                 $resultados = $lineas.GetRange($inicio, $lineas.Count - $inicio)
                 $listos[$tarea] = !$paso.Reinicio -and !($resultados -match '^\[(ERROR|PENDIENTE|NO APLICA)\]')
@@ -679,37 +605,12 @@ namespace ZeroStart {
                 }
             }
             $activo = Buscar-TrabajoActivo $base
-            if ($activo) { $ui.TokenMedios.Clear(); return $activo }
+            if ($activo) { return $activo }
             return (Lanzar-Trabajo $seleccion $base)
         } finally { if ($puerta) { $puerta.Dispose() } }
     }
 
-    function Leer-AccesoMedios([string]$entrada) {
-        $entrada = $entrada.Trim()
-        if (!$entrada) { return @{} }
-        if ($entrada -cmatch '^(github_pat_|ghp_)[A-Za-z0-9_]+$') { return @{Token=$entrada} }
-        # Tomar únicamente los datos del pase. El contenido pegado nunca se ejecuta.
-        if ($entrada -match "'([A-Za-z0-9+/=]+)'\s*$") { $entrada = $Matches[1] }
-        try {
-            $datos = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($entrada)) | ConvertFrom-Json
-            foreach ($archivo in 'PCTriage.msi','SAPGUI_800_6-80006341.Aplicacion.exe','SAPSetupSLC02_4-80001954.1.Complemento.exe') {
-                $url = [uri]$datos.$archivo
-                if (!$url.IsAbsoluteUri -or $url.Scheme -ne 'https' -or $url.Host -ne 'release-assets.githubusercontent.com' -or !$url.IsDefaultPort -or $url.UserInfo) { throw 'URL' }
-                if ($url.Query -notmatch '(?:[?&])se=([^&]+)') { throw 'Fecha' }
-                $fin = [datetimeoffset]::Parse([uri]::UnescapeDataString($Matches[1]))
-                if ($fin -le [datetimeoffset]::UtcNow) { return @{Caducado=$true} }
-            }
-        } catch { throw 'Pega el comando completo del generador privado de ZeroStart o un token de lectura válido.' }
-        return @{Pase=$entrada}
-    }
-
     function Lanzar-Trabajo([string[]]$seleccion, $base) {
-        $acceso = @{}
-        if ($seleccion -contains 'PCTriage' -or $seleccion -contains 'SAP GUI') {
-            if ($pase) { $acceso = Leer-AccesoMedios $pase }
-            if ($ui.TokenMedios.Password.Length) { $acceso = Leer-AccesoMedios $ui.TokenMedios.Password }
-            if ($acceso.Caducado) { throw 'El pase ha caducado. Genera otro en el equipo del técnico y úsalo para los equipos pendientes.' }
-        }
         $directorio = Join-Path $base ('Informes\{0}-{1}' -f (Get-Date -Format 'yyyyMMdd-HHmmss'), [guid]::NewGuid().ToString('N').Substring(0,8))
         $null = New-Item -ItemType Directory -Path $directorio -Force
         $trabajo = Join-Path $directorio 'trabajo.ps1'
@@ -724,27 +625,11 @@ namespace ZeroStart {
             'Con-PantallaActiva { Invoke-Mantenimiento @(Get-Content -LiteralPath (Join-Path $PSScriptRoot "seleccion.txt") -Encoding UTF8) $PSScriptRoot }'
         )
         Set-Content -LiteralPath (Join-Path $directorio 'seleccion.txt') -Value $seleccion -Encoding UTF8
-        Set-Content -LiteralPath (Join-Path $directorio 'origen.txt') -Value $ui.Medios.Tag -Encoding UTF8
         Set-Content -LiteralPath $trabajo -Value $contenido -Encoding UTF8
         $registro = Join-Path $directorio 'resultado.txt'
         Set-Content -LiteralPath $registro -Value "ZeroStart v$version · Edición Forja. Seleccion: $($seleccion -join ', '). Inicio: $(Get-Date -Format s)" -Encoding UTF8
         $motor = Join-Path $env:windir 'System32\WindowsPowerShell\v1.0\powershell.exe'
-        $paseAnterior = $env:ZEROSTART_PASE
-        $tokenAnterior = $env:ASISTENTEPC_MEDIOS_TOKEN
-        try {
-            [Environment]::SetEnvironmentVariable('ZEROSTART_PASE', $null, 'Process')
-            if ($seleccion -contains 'PCTriage' -or $seleccion -contains 'SAP GUI') {
-                if ($acceso.Pase) { $env:ZEROSTART_PASE = $acceso.Pase }
-                if ($acceso.Token) { $env:ASISTENTEPC_MEDIOS_TOKEN = $acceso.Token }
-            } else {
-                [Environment]::SetEnvironmentVariable('ASISTENTEPC_MEDIOS_TOKEN', $null, 'Process')
-            }
-            $p = Start-Process $motor -ArgumentList ('-NoProfile -NonInteractive -ExecutionPolicy RemoteSigned -File "{0}"' -f $trabajo) -PassThru -WindowStyle Hidden -RedirectStandardError (Join-Path $directorio 'motor-error.txt')
-        } finally {
-            [Environment]::SetEnvironmentVariable('ZEROSTART_PASE', $paseAnterior, 'Process')
-            [Environment]::SetEnvironmentVariable('ASISTENTEPC_MEDIOS_TOKEN', $tokenAnterior, 'Process')
-            $ui.TokenMedios.Clear()
-        }
+        $p = Start-Process $motor -ArgumentList ('-NoProfile -NonInteractive -ExecutionPolicy RemoteSigned -File "{0}"' -f $trabajo) -PassThru -WindowStyle Hidden -RedirectStandardError (Join-Path $directorio 'motor-error.txt')
         return @{Proceso=$p; Registro=$registro; Seleccion=$seleccion; Recuperado=$false}
     }
 
@@ -797,14 +682,8 @@ namespace ZeroStart {
     <TextBlock Name="Descripcion" Margin="0,4,0,15" Foreground="#BAC3D1" FontSize="14" TextWrapping="Wrap" Text="Selecciona los programas y pulsa Instalar."/>
     <StackPanel Name="Planes">
      <UniformGrid Name="Opciones" Columns="6"/>
-     <StackPanel Name="AccesoMedios" Margin="4,8,4,0" Visibility="Collapsed">
-      <TextBlock Text="Pase del lote · PCTriage y SAP" FontWeight="SemiBold" TextWrapping="Wrap"/>
-      <PasswordBox Background="#242733" Foreground="#F3F5F7" CaretBrush="#58D6AC" BorderBrush="#89919F" Name="TokenMedios" Margin="0,4,0,0" Padding="5" MaxWidth="420" HorizontalAlignment="Stretch" AutomationProperties.Name="Pase privado o token de lectura"/>
-      <TextBlock Foreground="#BAC3D1" TextWrapping="Wrap" Text="Pega el comando generado en el equipo del técnico. El mismo pase sirve para varios equipos hasta su vencimiento. Si este equipo ya tiene la llave configurada, deja el campo vacío."/>
-     </StackPanel>
      <DockPanel Margin="4,21,4,0">
       <Button DockPanel.Dock="Right" Name="Instalar" Background="#116B55" HorizontalContentAlignment="Center" MinWidth="132" Content="Instalar" IsEnabled="False"/>
-      <Button Name="Medios" DockPanel.Dock="Left" Content="Carpeta de instaladores…" Margin="0,0,12,0" Visibility="Collapsed"/>
       <TextBlock Name="Cantidad" Text="0 seleccionados" VerticalAlignment="Center" Foreground="#BAC3D1"/>
      </DockPanel>
     </StackPanel>
@@ -823,7 +702,7 @@ namespace ZeroStart {
     $ventana.Title = "ZeroStart v$version · Edición Forja"
     $ventana.FindName('Edicion').Text = "v$version · Edición Forja"
     $ui = @{}
-    foreach ($nombre in 'Titulo','Descripcion','Planes','Opciones','Instalar','Medios','AccesoMedios','TokenMedios','Cantidad','Tareas','Tiempo','Nota','Informe','Volver') {
+    foreach ($nombre in 'Titulo','Descripcion','Planes','Opciones','Instalar','Cantidad','Tareas','Tiempo','Nota','Informe','Volver') {
         $ui[$nombre] = $ventana.FindName($nombre)
     }
     $menu = @{Titulo=$ui.Titulo.Text; Descripcion=$ui.Descripcion.Text; Altura=$ventana.Height}
@@ -941,13 +820,9 @@ namespace ZeroStart {
 
     $timer.Add_Tick({ Actualizar-Vista })
     function Actualizar-Seleccion {
-        $cantidad = @($ui.Opciones.Children | Where-Object IsChecked).Count
+        $seleccionadas = @($ui.Opciones.Children | Where-Object IsChecked | ForEach-Object Tag)
+        $cantidad = $seleccionadas.Count
         $ui.Cantidad.Text = if ($cantidad -eq 1) { '1 seleccionado' } else { "$cantidad seleccionados" }
-        $nube = @($ui.Opciones.Children | Where-Object { $_.IsChecked -and $_.Tag -in 'PCTriage','SAP Logon' })
-        $ui.AccesoMedios.Visibility = if (!$pase -and $nube.Count -and !(Test-Path -LiteralPath (Join-Path $env:ProgramFiles 'AsistentePC\MediosIntune\v1\ZeroStart-Medios.ps1') -PathType Leaf)) { 'Visible' } else { 'Collapsed' }
-        if (!$nube.Count) { $ui.TokenMedios.Clear() }
-        $local = @($ui.Opciones.Children | Where-Object { $_.IsChecked -and $_.Tag -in 'SQL','Python 3.15.2','Power BI Desktop' })
-        $ui.Medios.Visibility = if ($local.Count) { 'Visible' } else { 'Collapsed' }
         $ui.Instalar.IsEnabled = $cantidad -gt 0
     }
     $subtitulos = @{
@@ -983,18 +858,6 @@ namespace ZeroStart {
     }
     $ventana.Add_SizeChanged({
         $ui.Opciones.Columns = [Math]::Max(2,[Math]::Min(6,[int][Math]::Floor(($ventana.ActualWidth - 58)/145)))
-    })
-    $ui.Medios.Tag = if ($env:ASISTENTEPC_INSTALADORES) { $env:ASISTENTEPC_INSTALADORES } else { Join-Path $env:SystemDrive 'SWSetup\sp174326\instaladores-desde-MV' }
-    $ui.Medios.ToolTip = $ui.Medios.Tag
-    $ui.Medios.Add_Click({
-        Add-Type -AssemblyName System.Windows.Forms
-        $dialogo = [Windows.Forms.FolderBrowserDialog]::new()
-        try {
-            $dialogo.Description = 'Selecciona la carpeta con los instaladores de la organización.'
-            $dialogo.ShowNewFolderButton = $false
-            $dialogo.SelectedPath = $ui.Medios.Tag
-            if ($dialogo.ShowDialog() -eq 'OK') { $ui.Medios.Tag = $dialogo.SelectedPath; $ui.Medios.ToolTip = $dialogo.SelectedPath }
-        } finally { $dialogo.Dispose() }
     })
     $ui.Volver.Add_Click({
         if ($ui.Volver.Visibility -ne 'Visible') { return }
@@ -1033,7 +896,7 @@ namespace ZeroStart {
     }
 
     if ([Threading.Thread]::CurrentThread.GetApartmentState() -eq 'STA') {
-        & $aplicacion $PaseZeroStart
+        & $aplicacion
     } else {
         $espacio = [runspacefactory]::CreateRunspace()
         $espacio.ApartmentState = 'STA'
@@ -1042,7 +905,7 @@ namespace ZeroStart {
         try {
             $espacio.Open()
             $motorUI.Runspace = $espacio
-            $null = $motorUI.AddScript($aplicacion.ToString()).AddArgument($PaseZeroStart).Invoke()
+            $null = $motorUI.AddScript($aplicacion.ToString()).Invoke()
             if ($motorUI.HadErrors) { throw $motorUI.Streams.Error[0] }
         } finally {
             $motorUI.Dispose()

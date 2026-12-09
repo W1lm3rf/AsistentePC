@@ -1,5 +1,11 @@
 # Historial de ZeroStart
 
+## 1.5.2 · 9 de diciembre de 2026
+
+- PCTriage, SAP GUI y SAP Secure Login Client se copian desde `\\ntarchivos\Soporte Mesa de Servicios\ALISTAMIENTO\Kit_Perfilamiento_Windows\Instaladores`. La cuenta de Windows que ejecuta ZeroStart debe tener acceso de lectura. Cada copia local se verifica por SHA-256 antes de ejecutar el instalador.
+- El técnico marca PCTriage o SAP Logon y pulsa «Instalar». Para usar otra ubicación, configura `ASISTENTEPC_MEDIOS_PRIVADOS`. SQL, Python y Power BI conservan su búsqueda de medios opcionales mediante `ASISTENTEPC_INSTALADORES`.
+- Se retiran el selector de carpetas, la integración con Intune y el acceso de ZeroStart al repositorio privado de GitHub.
+
 ## 1.4.2 · 9 de diciembre de 2026
 
 - El menú de los equipos de destino permite pegar el pase del lote y ya no ofrece abrir una sesión en GitHub. El técnico genera un pase en su propio equipo y lo reutiliza hasta su vencimiento.
