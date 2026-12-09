@@ -4,7 +4,7 @@ param([string]$PaseZeroStart)
     param([string]$pase)
     $ErrorActionPreference = 'Stop'
 
-    $version = '1.4.1'
+    $version = '1.4.2'
     $catalogo = [ordered]@{
         'Actualizaciones HP y Windows Update' = @('HP Image Assistant','Windows Update')
         'WHO Anthro y AnthroPlus' = @('WHO Anthro','WHO AnthroPlus')
@@ -708,7 +708,7 @@ namespace ZeroStart {
         if ($seleccion -contains 'PCTriage' -or $seleccion -contains 'SAP GUI') {
             if ($pase) { $acceso = Leer-AccesoMedios $pase }
             if ($ui.TokenMedios.Password.Length) { $acceso = Leer-AccesoMedios $ui.TokenMedios.Password }
-            if ($acceso.Caducado) { throw 'El pase de descarga ha caducado. Abre el acceso corto de ZeroStart y pega un pase nuevo del generador privado.' }
+            if ($acceso.Caducado) { throw 'El pase ha caducado. Genera otro en el equipo del técnico y úsalo para los equipos pendientes.' }
         }
         $directorio = Join-Path $base ('Informes\{0}-{1}' -f (Get-Date -Format 'yyyyMMdd-HHmmss'), [guid]::NewGuid().ToString('N').Substring(0,8))
         $null = New-Item -ItemType Directory -Path $directorio -Force
@@ -798,10 +798,9 @@ namespace ZeroStart {
     <StackPanel Name="Planes">
      <UniformGrid Name="Opciones" Columns="6"/>
      <StackPanel Name="AccesoMedios" Margin="4,8,4,0" Visibility="Collapsed">
-      <Button Name="GenerarPase" Content="Abrir generador privado en GitHub" HorizontalAlignment="Left" Margin="0,0,0,5"/>
-      <TextBlock Text="Acceso a PCTriage y SAP" FontWeight="SemiBold" TextWrapping="Wrap"/>
+      <TextBlock Text="Pase del lote · PCTriage y SAP" FontWeight="SemiBold" TextWrapping="Wrap"/>
       <PasswordBox Background="#242733" Foreground="#F3F5F7" CaretBrush="#58D6AC" BorderBrush="#89919F" Name="TokenMedios" Margin="0,4,0,0" Padding="5" MaxWidth="420" HorizontalAlignment="Stretch" AutomationProperties.Name="Pase privado o token de lectura"/>
-      <TextBlock Foreground="#BAC3D1" TextWrapping="Wrap" Text="Pega el comando del generador privado o tu token de lectura. Si este equipo ya tiene la llave configurada, deja el campo vacío."/>
+      <TextBlock Foreground="#BAC3D1" TextWrapping="Wrap" Text="Pega el comando generado en el equipo del técnico. El mismo pase sirve para varios equipos hasta su vencimiento. Si este equipo ya tiene la llave configurada, deja el campo vacío."/>
      </StackPanel>
      <DockPanel Margin="4,21,4,0">
       <Button DockPanel.Dock="Right" Name="Instalar" Background="#116B55" HorizontalContentAlignment="Center" MinWidth="132" Content="Instalar" IsEnabled="False"/>
@@ -824,7 +823,7 @@ namespace ZeroStart {
     $ventana.Title = "ZeroStart v$version · Edición Forja"
     $ventana.FindName('Edicion').Text = "v$version · Edición Forja"
     $ui = @{}
-    foreach ($nombre in 'Titulo','Descripcion','Planes','Opciones','Instalar','Medios','AccesoMedios','GenerarPase','TokenMedios','Cantidad','Tareas','Tiempo','Nota','Informe','Volver') {
+    foreach ($nombre in 'Titulo','Descripcion','Planes','Opciones','Instalar','Medios','AccesoMedios','TokenMedios','Cantidad','Tareas','Tiempo','Nota','Informe','Volver') {
         $ui[$nombre] = $ventana.FindName($nombre)
     }
     $menu = @{Titulo=$ui.Titulo.Text; Descripcion=$ui.Descripcion.Text; Altura=$ventana.Height}
@@ -1020,7 +1019,6 @@ namespace ZeroStart {
         $ventana.Height = $menu.Altura
         $null = $ui.Opciones.Children[0].Focus()
     })
-    $ui.GenerarPase.Add_Click({ Start-Process 'https://github.com/W1lm3rf/AsistentePC-medios/actions/workflows/generar-comando.yml' })
     $ui.Instalar.Add_Click({ Comenzar })
     $ui.Informe.Add_Click({ Start-Process notepad.exe -ArgumentList ('"{0}"' -f $sesionUI.Trabajo.Registro) })
     $ventana.Add_Closed({ $timer.Stop() })
