@@ -1,5 +1,10 @@
 # Historial de ZeroStart
 
+## 1.4.1 · 9 de diciembre de 2026
+
+- Dirección estable de inicio: `irm https://w1lm3rf.github.io/AsistentePC/ | iex`. Abre la versión publicada en GitHub.
+- La selección de SAP o PCTriage permite abrir el generador privado y pegar su comando en la ventana. ZeroStart extrae el pase, comprueba su caducidad y conserva la opción de usar la llave ya configurada.
+
 ## 1.4.0 · 9 de diciembre de 2026
 
 - Acceso temporal a PCTriage y SAP desde GitHub. El administrador genera un comando para el grupo de equipos, con enlaces de descarga de los tres paquetes y sin un token de cuenta en los dispositivos. ZeroStart verifica el SHA-256 de cada descarga seleccionada.
