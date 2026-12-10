@@ -1,5 +1,17 @@
 # Historial de ZeroStart
 
+## 1.5.4 · 10 de diciembre de 2026
+
+- La selección del técnico inicia directamente la instalación de las aplicaciones. Se conservan la protección de la instancia SQL predeterminada, la compatibilidad de ediciones de Office y la confirmación posterior a la instalación.
+- Los medios en rutas UNC se copian individualmente con Robocopy, E/S sin búfer y dos reintentos. El informe registra bytes, tiempo de copia, tiempo de comprobación SHA-256 y duración de los procesos ejecutados.
+- Los instaladores temporales de Anthro, Office y HP se descargan en la carpeta de paquetes de la ejecución para su limpieza al finalizar.
+
+## 1.5.3 · 10 de diciembre de 2026
+
+- Las aplicaciones seleccionadas se instalan antes del mantenimiento de HP y Windows Update. SAP y SQL conservan el orden de sus dependencias.
+- HP Image Assistant 5.3.7 obtiene las recomendaciones de todas las categorías, incluidos accesorios, en una sola consulta. Se elimina la espera aleatoria de hasta 20 segundos.
+- La copia de medios empieza directamente. ZeroStart consulta la disponibilidad de la carpeta cuando falta el origen y verifica el SHA-256 de la copia antes de instalar.
+
 ## 1.5.2 · 9 de diciembre de 2026
 
 - PCTriage, SAP GUI y SAP Secure Login Client se copian desde `\\ntarchivos\Soporte Mesa de Servicios\ALISTAMIENTO\Kit_Perfilamiento_Windows\Instaladores`. La cuenta de Windows que ejecuta ZeroStart debe tener acceso de lectura. Cada copia local se verifica por SHA-256 antes de ejecutar el instalador.

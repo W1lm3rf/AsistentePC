@@ -2,7 +2,7 @@
     $aplicacion = {
     $ErrorActionPreference = 'Stop'
 
-    $version = '1.5.2'
+    $version = '1.5.4'
     $catalogo = [ordered]@{
         'Actualizaciones HP y Windows Update' = @('HP Image Assistant','Windows Update')
         'WHO Anthro y AnthroPlus' = @('WHO Anthro','WHO AnthroPlus')
@@ -63,7 +63,7 @@ namespace ZeroStart {
             Add-Content -LiteralPath $registro -Value $linea -Encoding UTF8
         }
 
-        function Descargar($url, $nombre, $hash, $destino = $Directorio) {
+        function Descargar($url, $nombre, $hash, $destino = $staging) {
             $ruta = Join-Path $destino $nombre
             Invoke-WebRequest -UseBasicParsing -Uri $url -OutFile $ruta
             if ((Get-FileHash -LiteralPath $ruta -Algorithm SHA256).Hash -ne $hash) {
@@ -73,7 +73,9 @@ namespace ZeroStart {
         }
 
         function Ejecutar($ruta, $argumentos) {
+            $tiempo = [Diagnostics.Stopwatch]::StartNew()
             $p = Start-Process -FilePath $ruta -WorkingDirectory (Split-Path $ruta) -ArgumentList $argumentos -PassThru -WindowStyle Hidden -Wait
+            Avance ("{0} termino en {1:N2} s (codigo {2})" -f [IO.Path]::GetFileName($ruta),$tiempo.Elapsed.TotalSeconds,$p.ExitCode)
             return $p.ExitCode
         }
 
@@ -98,11 +100,6 @@ namespace ZeroStart {
                 Anotar 'HP Image Assistant' 'NO APLICA' "Fabricante del equipo: $fabricante."
                 return
             }
-            $esperaHP = Get-Random -Minimum 0 -Maximum 21
-            if ($esperaHP) {
-                Avance "Inicio escalonado: esperando $esperaHP s antes de consultar HP"
-                Start-Sleep -Seconds $esperaHP
-            }
             Avance 'Preparando HP Image Assistant'
             $destino = Join-Path $base 'HPIA-5.3.7'
             $hp = Join-Path $destino 'HPImageAssistant.exe'
@@ -122,45 +119,40 @@ namespace ZeroStart {
             $extraidosHP = (New-Item -ItemType Directory -Path (Join-Path $staging 'HP-Extraidos')).FullName
             $opciones += ' /Debug /SoftPaqDownloadFolder:"{0}" /SoftPaqExtractFolder:"{1}"' -f $descargasHP,$extraidosHP
             $paquetes = [ordered]@{}
-            foreach ($grupo in 'All','Accessories') {
-                $inventario = (New-Item -ItemType Directory -Path (Join-Path $informes $grupo) -Force).FullName
-                if ($grupo -eq 'All') { Avance 'Buscando BIOS, firmware, controladores y aplicaciones de HP' }
-                else { Avance 'Buscando actualizaciones de accesorios HP' }
-                try {
-                    $codigo = Ejecutar $hp ("$opciones /Category:$grupo /Action:List " + ('/ReportFolder:"{0}"' -f $inventario))
-                    $codigo = Codigo-HP $codigo $inventario
-                    if ($codigo -eq 4096 -and $grupo -eq 'All') { Anotar $tarea 'NO APLICA' 'Plataforma no admitida por HP.'; return }
-                    if ($codigo -in 256,257) { continue }
-                    if ($codigo -ne 0) { throw "Analisis HP ($grupo): codigo $codigo. Consulte $inventario." }
-                    $reporteValido = $false
-                    foreach ($archivo in Get-ChildItem -LiteralPath $inventario -Filter '*.xml' -File) {
-                        $xml = [xml]::new()
-                        $xml.Load($archivo.FullName)
-                        $raiz = $xml.SelectSingleNode('/*[local-name()="HPIA"]/*[local-name()="Recommendations"]')
-                        if (!$raiz) { continue }
-                        $reporteValido = $true
-                        foreach ($rec in $raiz.SelectNodes('.//*[local-name()="Recommendation"]')) {
-                            $categoria = $rec.ParentNode.LocalName
-                            $grupoPaquete = if ($categoria -match '^Accessor') { 'Accessories' } else { $grupo }
-                            $soluciones = @($rec.Solution.Softpaq | Where-Object { $_ })
-                            if (!$soluciones.Count) {
-                                Anotar $tarea 'PENDIENTE' "$categoria - recomendación sin paquete instalable. Consulte $($archivo.FullName)."
-                            }
-                            foreach ($sp in $soluciones) {
-                                if ([string]$sp.Id -notmatch '^(?:sp)?(\d+)$') {
-                                    Anotar $tarea 'PENDIENTE' "$categoria - identificador de paquete no reconocible. Consulte $($archivo.FullName)."
-                                    continue
-                                }
-                                $id = $Matches[1]
-                                if (!$paquetes.Contains($id)) {
-                                    $paquetes[$id] = @{Grupo=$grupoPaquete; Categoria=$categoria}
-                                }
-                            }
+            $inventario = (New-Item -ItemType Directory -Path (Join-Path $informes 'All') -Force).FullName
+            Avance 'Buscando BIOS, firmware, controladores, aplicaciones y accesorios de HP'
+            $codigo = Ejecutar $hp ("$opciones /Category:All /Action:List " + ('/ReportFolder:"{0}"' -f $inventario))
+            $codigo = Codigo-HP $codigo $inventario
+            if ($codigo -eq 4096) { Anotar $tarea 'NO APLICA' 'Plataforma no admitida por HP.'; return }
+            if ($codigo -in 256,257) { $conteo.Total = 0; return }
+            if ($codigo -ne 0) { throw "Analisis HP: codigo $codigo. Consulte $inventario." }
+            $reporteValido = $false
+            foreach ($archivo in Get-ChildItem -LiteralPath $inventario -Filter '*.xml' -File) {
+                $xml = [xml]::new()
+                $xml.Load($archivo.FullName)
+                $raiz = $xml.SelectSingleNode('/*[local-name()="HPIA"]/*[local-name()="Recommendations"]')
+                if (!$raiz) { continue }
+                $reporteValido = $true
+                foreach ($rec in $raiz.SelectNodes('.//*[local-name()="Recommendation"]')) {
+                    $categoria = $rec.ParentNode.LocalName
+                    $grupoPaquete = if ($categoria -match '^Accessor') { 'Accessories' } else { 'All' }
+                    $soluciones = @($rec.Solution.Softpaq | Where-Object { $_ })
+                    if (!$soluciones.Count) {
+                        Anotar $tarea 'PENDIENTE' "$categoria - recomendación sin paquete instalable. Consulte $($archivo.FullName)."
+                    }
+                    foreach ($sp in $soluciones) {
+                        if ([string]$sp.Id -notmatch '^(?:sp)?(\d+)$') {
+                            Anotar $tarea 'PENDIENTE' "$categoria - identificador de paquete no reconocible. Consulte $($archivo.FullName)."
+                            continue
+                        }
+                        $id = $Matches[1]
+                        if (!$paquetes.Contains($id)) {
+                            $paquetes[$id] = @{Grupo=$grupoPaquete; Categoria=$categoria}
                         }
                     }
-                    if (!$reporteValido) { throw "Inventario HP ilegible. Consulte $inventario." }
-                } catch { Anotar $tarea 'ERROR' $_.Exception.Message }
+                }
             }
+            if (!$reporteValido) { throw "Inventario HP ilegible. Consulte $inventario." }
             $conteo.Total = $paquetes.Count
             # Mantener el orden de HP. Agrupar solo controladores o software contiguos.
             $ids = @($paquetes.Keys)
@@ -279,10 +271,9 @@ namespace ZeroStart {
         }
 
         function Instalar-Anthro($nombre, $url, $hash, $archivo) {
-            if (Producto-Registrado $nombre) { Anotar $nombre 'OK' 'Ya figura instalado.'; return }
             Avance 'Descargando y verificando el instalador'
             $zip = Descargar $url "$archivo.zip" $hash
-            $carpeta = Join-Path $Directorio $nombre
+            $carpeta = Join-Path $staging $nombre
             Expand-Archive -LiteralPath $zip -DestinationPath $carpeta
             Avance 'Instalando'
             $codigo = Ejecutar (Join-Path $carpeta $archivo) ('/SP- /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /RESTARTEXITCODE=3010 /LOG="{0}"' -f (Join-Path $Directorio "$nombre.log"))
@@ -292,18 +283,42 @@ namespace ZeroStart {
             Anotar $nombre 'OK' 'Instalacion confirmada en Windows.'
         }
 
+        function Copiar-DesdeRed($directorioOrigen, $archivo, $destino) {
+            $robocopy = Join-Path $env:SystemRoot 'System32\robocopy.exe'
+            & $robocopy $directorioOrigen $destino $archivo /J /R:2 /W:2 /COPY:DT /NP /NJH /NJS /NFL /NDL | Out-Null
+            $codigo = $LASTEXITCODE
+            if ($codigo -ge 8 -or !(Test-Path -LiteralPath (Join-Path $destino $archivo) -PathType Leaf)) {
+                if (!(Test-Path -LiteralPath $directorioOrigen -PathType Container)) {
+                    throw [IO.DirectoryNotFoundException]::new("No se puede acceder a $directorioOrigen (Robocopy $codigo).")
+                }
+                if (!(Test-Path -LiteralPath (Join-Path $directorioOrigen $archivo) -PathType Leaf)) {
+                    throw [IO.FileNotFoundException]::new("Falta $archivo en $directorioOrigen.")
+                }
+                throw "Robocopy no pudo copiar $archivo (codigo $codigo)."
+            }
+        }
+
         function Obtener-Medio($archivo, $huella, $url, $carpeta = $carpetaMedios) {
             $origen = Join-Path $carpeta $archivo
-            if (!(Test-Path -LiteralPath $origen -PathType Leaf)) {
+            $copia = Join-Path $staging $archivo
+            $rutaOrigen = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($origen)
+            $tiempo = [Diagnostics.Stopwatch]::StartNew()
+            try {
+                if ($rutaOrigen.StartsWith('\\')) {
+                    Copiar-DesdeRed ([IO.Path]::GetDirectoryName($rutaOrigen)) $archivo $staging
+                } else { [IO.File]::Copy($rutaOrigen, $copia, $true) }
+            }
+            catch [IO.FileNotFoundException], [IO.DirectoryNotFoundException] {
                 if ($url) { return Descargar $url $archivo $huella $staging }
                 if (!(Test-Path -LiteralPath $carpeta -PathType Container)) {
                     throw [IO.DirectoryNotFoundException]::new("No se puede acceder a $carpeta. Comprueba la conexión y los permisos de lectura de la cuenta de Windows.")
                 }
                 throw [IO.FileNotFoundException]::new("Falta $archivo en $carpeta. Verifica el acceso a la carpeta y el archivo publicado para esta versión.")
             }
-            $copia = Join-Path $staging $archivo
-            Copy-Item -LiteralPath $origen -Destination $copia
+            Avance ("Copia de {0}: {1} bytes en {2:N2} s" -f $archivo,(Get-Item -LiteralPath $copia).Length,$tiempo.Elapsed.TotalSeconds)
+            $tiempo.Restart()
             if ((Get-FileHash -LiteralPath $copia -Algorithm SHA256).Hash -ne $huella) { throw "La huella de $archivo no coincide con el instalador verificado." }
+            Avance ("SHA-256 verificado en {0:N2} s" -f $tiempo.Elapsed.TotalSeconds)
             return $copia
         }
 
@@ -341,13 +356,12 @@ namespace ZeroStart {
         function Instalar-Office {
             $config = Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Office\ClickToRun\Configuration' -ErrorAction SilentlyContinue
             $producto = 'O365ProPlusRetail'
-            if ($config.ProductReleaseIds -split ',' -contains $producto) { Anotar $tarea 'OK' 'Microsoft 365 Apps para empresas ya esta instalado.'; return }
-            if ($config.ProductReleaseIds) {
+            if ($config.ProductReleaseIds -and $config.ProductReleaseIds -split ',' -notcontains $producto) {
                 Anotar $tarea 'PENDIENTE' "Hay una edicion Click-to-Run existente ($($config.ProductReleaseIds)). Revise la licencia antes de cambiar la instalacion."
                 return
             }
             Avance 'Descargando Office Deployment Tool'
-            $odt = Join-Path $Directorio 'OfficeDeploymentTool.exe'
+            $odt = Join-Path $staging 'OfficeDeploymentTool.exe'
             Invoke-WebRequest -UseBasicParsing 'https://officecdn.microsoft.com/pr/wsus/setup.exe' -OutFile $odt
             Validar-Microsoft $odt
             $xml = Join-Path $Directorio 'office.xml'
@@ -361,7 +375,6 @@ namespace ZeroStart {
 
         function Instalar-SSMS {
             $ssms = Join-Path ([Environment]::GetFolderPath('ProgramFilesX86')) 'Microsoft SQL Server Management Studio 18\Common7\IDE\Ssms.exe'
-            if (Test-Path -LiteralPath $ssms) { Anotar $tarea 'OK' 'SSMS 18 ya instalado.'; return }
             Avance 'Preparando SSMS 18'
             $exe = Obtener-Medio 'SSMS-Setup-ENU.exe' '4B6C6D464FF88617E365EB256A52EE129B0CA3EC711DD9DE00CAD0C94047A07A' 'https://download.microsoft.com/download/5/4/E/54EC1AD8-042C-4CA3-85AB-BA307CF73710/SSMS-Setup-ENU.exe'
             Avance 'Instalando SSMS 18'
@@ -459,7 +472,6 @@ namespace ZeroStart {
         }
 
         function Instalar-Paquete($archivo,$huella,$argumentos,[switch]$MSI,[switch]$SAP,$carpeta = $carpetaMedios) {
-            if ($MSI -and (Verificar-Local)) { Anotar $tarea 'OK' 'Ya instalado.'; return }
             Avance 'Copiando y verificando el instalador'
             $ruta = Obtener-Medio $archivo $huella -carpeta $carpeta
             Avance 'Instalando'
@@ -491,7 +503,7 @@ namespace ZeroStart {
                 }
             }
             $null = New-Item -ItemType Directory -Path $staging
-            $tareas = [ordered]@{'HP Image Assistant' = { Actualizar-HP }; 'Windows Update' = { Actualizar-Windows }}
+            $tareas = [ordered]@{}
             $tareas['WHO Anthro'] = { Instalar-Anthro 'WHO Anthro' 'https://cdn.who.int/media/docs/default-source/child-growth/child-growth-standards/software/who_anthro_setup.zip' 'E5DCBD4F11EBA3FD523D9A30C06F4CA69C25CE8865EB0E0D2A280197F1DC1B60' 'WHO_Anthro_setup.exe' }
             $tareas['WHO AnthroPlus'] = { Instalar-Anthro 'WHO AnthroPlus' 'https://cdn.who.int/media/docs/default-source/child-growth/growth-reference-5-19-years/who_anthroplus_setup.zip' 'CA716CBD3F427C1AB8405AD58135B5D4EDF791325D9AE8CDC24CB8ACCE2F1785' 'WHO_AnthroPlus_setup.exe' }
             $tareas['Office'] = { Instalar-Office }
@@ -512,18 +524,18 @@ namespace ZeroStart {
             $tareas['SAP Secure Login Client'] = { Instalar-Paquete 'SAPSetupSLC02_4-80001954 1 Complemento.exe' '484147BB5BB769C47E9F4BE549113C1431554E1D394B989DF47D59EC2DD44159' '/silent /product="SLC"' -SAP -Carpeta $carpetaPrivada }
             $tareas['Python 3.15.2'] = {
                 $archivo = 'python-3.15.2-amd64 PYTHON.exe'
-                if (Producto-Registrado 'Python 3.15.2 (64-bit)') { Anotar $tarea 'OK' 'Ya instalado.' }
-                elseif (Test-Path -LiteralPath (Join-Path $carpetaMedios $archivo)) {
+                if (Test-Path -LiteralPath (Join-Path $carpetaMedios $archivo)) {
                     Instalar-Paquete $archivo '06E225A228191B0F4D1DCF6905FBB21BF9F6970D13A2EC63137AB9BEE76F15AA' '/quiet InstallAllUsers=1 Include_test=0'
                 } else { Instalar-WinGet 'Python.Python.3.15' '--version 3.15.2 --architecture x64 --scope machine' }
             }
             $tareas['Power BI Desktop'] = {
                 $archivo = 'PBI POWER BI DesktopSetup_x64.exe'
-                if (Verificar-Local) { Anotar $tarea 'OK' 'Ya instalado.' }
-                elseif (Test-Path -LiteralPath (Join-Path $carpetaMedios $archivo)) {
+                if (Test-Path -LiteralPath (Join-Path $carpetaMedios $archivo)) {
                     Instalar-Paquete $archivo '55E8EE44AA908D75EDAED4BDB1A34863F41C047951F3724F298486FE07049F2D' '-quiet -norestart ACCEPT_EULA=1'
                 } else { Instalar-WinGet 'Microsoft.PowerBI' '--architecture x64 --scope machine' }
             }
+            $tareas['HP Image Assistant'] = { Actualizar-HP }
+            $tareas['Windows Update'] = { Actualizar-Windows }
             $dependencias = @{'SQL Express 2019'='SSMS 18'; 'SAP Secure Login Client'='SAP GUI'}
             $listos = @{}
             foreach ($tarea in $tareas.Keys) {
